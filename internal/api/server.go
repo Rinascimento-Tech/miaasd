@@ -152,6 +152,26 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("POST /api/notifications/test", s.requireRole(s.handleTestNotification, "admin"))
 	mux.Handle("POST /api/notifications/run-now", s.requireRole(s.handleRunNotificationsNow, "admin"))
 
+	// Document Templates (#12), Custom Fields & Renewal/Archive (#19), Membership Cards (#20)
+	mux.Handle("GET /api/doc-templates", s.requireRole(s.handleListDocTemplates, "admin", "secretary"))
+	mux.Handle("POST /api/doc-templates", s.requireRole(s.handleCreateDocTemplate, "admin", "secretary"))
+	mux.Handle("DELETE /api/doc-templates/{id}", s.requireRole(s.handleDeleteDocTemplate, "admin", "secretary"))
+	mux.Handle("POST /api/doc-templates/render", s.requireRole(s.handleRenderDocTemplate, "admin", "secretary"))
+
+	mux.Handle("GET /api/custom-fields", s.requireAuth(s.handleListCustomFields))
+	mux.Handle("POST /api/custom-fields", s.requireRole(s.handleCreateCustomField, "admin"))
+	mux.Handle("DELETE /api/custom-fields/{id}", s.requireRole(s.handleDeleteCustomField, "admin"))
+	mux.Handle("PUT /api/athletes/{id}/profile", s.requireRole(s.handleUpdateAthleteProfile, "admin", "secretary", "coach"))
+	mux.Handle("POST /api/seasons/renew", s.requireRole(s.handleRenewSeason, "admin"))
+	mux.Handle("GET /api/archive/athletes", s.requireRole(s.handleArchiveAthletes, "admin", "secretary"))
+	mux.Handle("GET /api/archive/technical", s.requireRole(s.handleArchiveStaff("technical"), "admin", "secretary"))
+	mux.Handle("GET /api/archive/managerial", s.requireRole(s.handleArchiveStaff("managerial"), "admin", "secretary"))
+
+	mux.Handle("GET /api/membership-cards", s.requireAuth(s.handleListMembershipCards))
+	mux.Handle("POST /api/membership-cards", s.requireRole(s.handleCreateMembershipCard, "admin", "secretary"))
+	mux.Handle("DELETE /api/membership-cards/{id}", s.requireRole(s.handleDeleteMembershipCard, "admin", "secretary"))
+	mux.Handle("GET /api/membership-cards/export", s.requireRole(s.handleExportMembershipCards, "admin", "secretary"))
+
 	// Embedded SPA fallback
 	if spaHandler != nil {
 		mux.Handle("/", spaHandler)

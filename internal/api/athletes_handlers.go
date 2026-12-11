@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -25,19 +26,24 @@ type Athlete struct {
 	MedicalExpiresAt     string   `json:"medical_expires_at"`
 	MedicalType          string   `json:"medical_type"`
 	MedicalStatus        string   `json:"medical_status"`
-	MedicalAttachmentID  string   `json:"medical_attachment_id"`
-	MedicalAttachmentURL string   `json:"medical_attachment_url"`
-	GroupIDs             []string `json:"group_ids"`
+	MedicalAttachmentID  string            `json:"medical_attachment_id"`
+	MedicalAttachmentURL string            `json:"medical_attachment_url"`
+	CustomFields         map[string]string `json:"custom_fields"`
+	SportsNotes          string            `json:"sports_notes"`
+	SportsEvaluations    string            `json:"sports_evaluations"`
+	GroupIDs             []string          `json:"group_ids"`
 }
 
 func (s *Server) handleListAthletes(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	q := strings.ToLower(cleanStr(r.URL.Query().Get("q")))
+	birthYear := cleanStr(r.URL.Query().Get("birth_year"))
 	now := time.Now().UTC()
 
 	rows, err := s.DB.Query(`
 		SELECT a.id, a.first_name, a.last_name, a.tax_code, a.birth_date, a.email, a.phone, a.address,
 		       a.guardian_name, a.guardian_tax_code, a.guardian_email, a.guardian_phone, a.notes, a.status,
+		       a.custom_fields_json, a.sports_notes, a.sports_evaluations,
 		       COALESCE((SELECT m.id FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC, m.created_at DESC LIMIT 1), ''),
 		       COALESCE((SELECT m.expires_at FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC, m.created_at DESC LIMIT 1), ''),
 		       COALESCE((SELECT m.cert_type FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC, m.created_at DESC LIMIT 1), ''),
@@ -54,11 +60,16 @@ func (s *Server) handleListAthletes(w http.ResponseWriter, r *http.Request) {
 	out := []Athlete{}
 	for rows.Next() {
 		var a Athlete
+		var cfJSON string
 		if err := rows.Scan(
 			&a.ID, &a.FirstName, &a.LastName, &a.TaxCode, &a.BirthDate, &a.Email, &a.Phone, &a.Address,
 			&a.GuardianName, &a.GuardianTaxCode, &a.GuardianEmail, &a.GuardianPhone, &a.Notes, &a.Status,
+			&cfJSON, &a.SportsNotes, &a.SportsEvaluations,
 			&a.MedicalCertID, &a.MedicalExpiresAt, &a.MedicalType, &a.MedicalAttachmentID,
 		); err != nil {
+			continue
+		}
+		if birthYear != "" && !strings.HasPrefix(a.BirthDate, birthYear) {
 			continue
 		}
 		if q != "" {
@@ -66,6 +77,10 @@ func (s *Server) handleListAthletes(w http.ResponseWriter, r *http.Request) {
 			if !strings.Contains(hay, q) {
 				continue
 			}
+		}
+		a.CustomFields = map[string]string{}
+		if strings.TrimSpace(cfJSON) != "" {
+			_ = json.Unmarshal([]byte(cfJSON), &a.CustomFields)
 		}
 		a.MedicalStatus = computeMedicalStatus(a.MedicalExpiresAt, now)
 		a.MedicalAttachmentURL = attachmentURL(a.MedicalAttachmentID)

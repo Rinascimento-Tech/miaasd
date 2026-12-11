@@ -357,6 +357,40 @@ CREATE TABLE IF NOT EXISTS notification_logs (
 	sent_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS document_templates (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	code TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL,
+	category TEXT NOT NULL DEFAULT 'generale',
+	body_text TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS custom_field_defs (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	field_key TEXT NOT NULL,
+	label TEXT NOT NULL,
+	field_type TEXT NOT NULL DEFAULT 'text',
+	options_json TEXT NOT NULL DEFAULT '[]',
+	show_in_table INTEGER NOT NULL DEFAULT 1,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS membership_cards (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+	athlete_id TEXT NOT NULL REFERENCES athletes(id) ON DELETE CASCADE,
+	federation TEXT NOT NULL,
+	card_number TEXT NOT NULL DEFAULT '',
+	issued_at TEXT NOT NULL DEFAULT '',
+	expires_at TEXT NOT NULL DEFAULT '',
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -372,6 +406,7 @@ CREATE INDEX IF NOT EXISTS idx_consent_logs_athlete ON consent_logs(athlete_id);
 CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(org_id, entry_date);
 CREATE INDEX IF NOT EXISTS idx_notif_logs_org ON notification_logs(org_id, sent_at);
 CREATE INDEX IF NOT EXISTS idx_notif_logs_dedup ON notification_logs(org_id, dedup_key);
+CREATE INDEX IF NOT EXISTS idx_cards_org_season ON membership_cards(org_id, season_id, athlete_id);
 `
 
 type columnMigration struct {
@@ -417,6 +452,11 @@ var columnMigrations = []columnMigration{
 	{"orders", "deductible_730", "INTEGER NOT NULL DEFAULT 1"},
 	{"transactions", "wallet_id", "TEXT NOT NULL DEFAULT ''"},
 	{"transactions", "deductible_730", "INTEGER NOT NULL DEFAULT 1"},
+
+	// Issues #19 & #20: custom athlete fields & sports profile
+	{"athletes", "custom_fields_json", "TEXT NOT NULL DEFAULT '{}'"},
+	{"athletes", "sports_notes", "TEXT NOT NULL DEFAULT ''"},
+	{"athletes", "sports_evaluations", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(conn *sql.DB) error {

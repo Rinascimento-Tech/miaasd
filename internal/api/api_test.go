@@ -828,3 +828,87 @@ func TestEmailNotificationsSchedulerAndRelay(t *testing.T) {
 		t.Fatalf("expected dedup to prevent duplicate emails, got %d", relayHits)
 	}
 }
+
+func TestDocsCustomFieldsRenewalAndTesseramenti(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+
+	srv := api.NewServer(conn, ":memory:", nil)
+	h := srv.Routes(nil)
+
+	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
+		"club_name": "ASD Judo Roma", "season_name": "2026/27", "admin_name": "Admin", "email": "admin@judo.it", "password": "password123",
+	}, nil)
+	cookies := rec.Result().Cookies()
+
+	rec = doJSON(t, h, "POST", "/api/groups", map[string]string{"name": "Esordienti"}, cookies)
+	var grp api.Group
+	_ = json.Unmarshal(rec.Body.Bytes(), &grp)
+	rec = doJSON(t, h, "POST", "/api/athletes", map[string]any{
+		"first_name": "Matteo", "last_name": "Bianchi", "birth_date": "2013-04-12", "group_ids": []string{grp.ID},
+	}, cookies)
+	var ath api.Athlete
+	_ = json.Unmarshal(rec.Body.Bytes(), &ath)
+
+	// #12 Render built-in Dote Sport document template
+	rec = doJSON(t, h, "POST", "/api/doc-templates/render", map[string]string{
+		"template_id": "builtin:dote_sport", "athlete_id": ath.ID,
+	}, cookies)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Matteo Bianchi") {
+		t.Fatalf("render doc failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// #19 Custom field + athlete sports profile + birth_year filter + season renewal
+	rec = doJSON(t, h, "POST", "/api/custom-fields", map[string]any{"label": "Cintura", "field_type": "text", "show_in_table": true}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create custom field = %d", rec.Code)
+	}
+	rec = doJSON(t, h, "PUT", "/api/athletes/"+ath.ID+"/profile", map[string]any{
+		"custom_fields": map[string]string{"cintura": "Arancione"}, "sports_notes": "Ottimo equilibrio",
+	}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update profile = %d", rec.Code)
+	}
+	rec = doJSON(t, h, "GET", "/api/athletes?birth_year=2013", nil, cookies)
+	var filtered []api.Athlete
+	_ = json.Unmarshal(rec.Body.Bytes(), &filtered)
+	if len(filtered) != 1 || filtered[0].CustomFields["cintura"] != "Arancione" {
+		t.Fatalf("expected custom field on filtered athlete, got %+v", filtered)
+	}
+
+	// #20 Membership card + export
+	rec = doJSON(t, h, "POST", "/api/membership-cards", map[string]string{
+		"athlete_id": ath.ID, "federation": "FIJLKAM", "card_number": "FJK-98765", "expires_at": "2027-12-31",
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create card = %d: %s", rec.Code, rec.Body.String())
+	}
+	expReq := httptest.NewRequest(http.MethodGet, "/api/membership-cards/export?format=xlsx", nil)
+	for _, c := range cookies {
+		expReq.AddCookie(c)
+	}
+	expRec := httptest.NewRecorder()
+	h.ServeHTTP(expRec, expReq)
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("export cards = %d", expRec.Code)
+	}
+
+	// #19 Season renewal copies group & athlete
+	rec = doJSON(t, h, "POST", "/api/seasons/renew", map[string]any{
+		"new_season_name": "2027/28", "group_ids": []string{grp.ID}, "activate": true,
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("renew season = %d: %s", rec.Code, rec.Body.String())
+	}
+	var ren struct {
+		GroupsCopied  int `json:"groups_copied"`
+		MembersCopied int `json:"members_copied"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &ren)
+	if ren.GroupsCopied != 1 || ren.MembersCopied != 1 {
+		t.Fatalf("unexpected renewal counts: %+v", ren)
+	}
+}

@@ -8,6 +8,7 @@ import {
   FileSignature,
   Building2,
   UserCog,
+  FileText,
   LogOut,
   ShieldCheck,
   Menu,
@@ -22,6 +23,7 @@ import { CalendarPage } from './pages/CalendarPage'
 import { EnrollFormsPage, PublicEnrollPage } from './pages/EnrollPages'
 import { ClubSettingsPage } from './pages/ClubSettingsPage'
 import { StaffPage } from './pages/StaffPage'
+import { DocumentsPage } from './pages/DocumentsPage'
 
 const navItems = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin', 'secretary', 'coach'] },
@@ -29,6 +31,7 @@ const navItems = [
   { id: 'groups', label: 'Gruppi / Squadre', icon: Layers, roles: ['admin', 'secretary', 'coach'] },
   { id: 'enroll', label: 'Iscrizioni online', icon: FileSignature, roles: ['admin', 'secretary'] },
   { id: 'finance', label: 'Quote & Ricevute', icon: Wallet, roles: ['admin', 'secretary'] },
+  { id: 'documents', label: 'Moduli & Tesseramenti', icon: FileText, roles: ['admin', 'secretary'] },
   { id: 'calendar', label: 'Calendario & Presenze', icon: Calendar, roles: ['admin', 'secretary', 'coach'] },
   { id: 'staff', label: 'Staff & Utenti', icon: UserCog, roles: ['admin', 'secretary'] },
   { id: 'club', label: 'Società & Backup', icon: Building2, roles: ['admin'] },
@@ -164,6 +167,7 @@ export default function App() {
           {tab === 'groups' && <GroupsPage />}
           {tab === 'enroll' && <EnrollFormsPage />}
           {tab === 'finance' && <FinancePage />}
+          {tab === 'documents' && <DocumentsPage onSeasonRenewed={bootstrap} />}
           {tab === 'calendar' && <CalendarPage />}
           {tab === 'staff' && <StaffPage currentUserRole={me.user.role} />}
           {tab === 'club' && <ClubSettingsPage onSeasonChanged={bootstrap} />}
