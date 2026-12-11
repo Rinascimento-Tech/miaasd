@@ -205,6 +205,35 @@ CREATE TABLE IF NOT EXISTS user_invites (
 	created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS enrollment_submissions (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	form_id TEXT NOT NULL REFERENCES enrollment_forms(id) ON DELETE CASCADE,
+	season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+	group_id TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'pending',
+	athlete_id TEXT NOT NULL DEFAULT '',
+	payload_json TEXT NOT NULL DEFAULT '{}',
+	consents_json TEXT NOT NULL DEFAULT '[]',
+	signature_data TEXT NOT NULL DEFAULT '',
+	ip_address TEXT NOT NULL DEFAULT '',
+	notes TEXT NOT NULL DEFAULT '',
+	reviewed_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS consent_logs (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	athlete_id TEXT NOT NULL REFERENCES athletes(id) ON DELETE CASCADE,
+	submission_id TEXT NOT NULL DEFAULT '',
+	consent_key TEXT NOT NULL,
+	consent_version TEXT NOT NULL,
+	accepted INTEGER NOT NULL DEFAULT 1,
+	accepted_at TEXT NOT NULL,
+	ip_address TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -215,6 +244,8 @@ CREATE INDEX IF NOT EXISTS idx_events_org_season ON events(org_id, season_id, st
 CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(org_id, entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_staff_org ON staff_members(org_id, category);
 CREATE INDEX IF NOT EXISTS idx_invites_org ON user_invites(org_id);
+CREATE INDEX IF NOT EXISTS idx_enroll_sub_org ON enrollment_submissions(org_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_consent_logs_athlete ON consent_logs(athlete_id);
 `
 
 type columnMigration struct {
@@ -242,6 +273,14 @@ var columnMigrations = []columnMigration{
 	{"organizations", "brand_color", "TEXT NOT NULL DEFAULT '#059669'"},
 	{"organizations", "logo_attachment_id", "TEXT NOT NULL DEFAULT ''"},
 	{"organizations", "signature_attachment_id", "TEXT NOT NULL DEFAULT ''"},
+
+	// Issue #7: advanced enrollment forms, versioned consents & approval queue
+	{"enrollment_forms", "preset", "TEXT NOT NULL DEFAULT 'annual'"},
+	{"enrollment_forms", "require_approval", "INTEGER NOT NULL DEFAULT 0"},
+	{"enrollment_forms", "allow_renewal", "INTEGER NOT NULL DEFAULT 1"},
+	{"enrollment_forms", "fields_config", "TEXT NOT NULL DEFAULT '{}'"},
+	{"enrollment_forms", "consents_config", "TEXT NOT NULL DEFAULT '[]'"},
+	{"enrollment_forms", "require_signature", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func migrate(conn *sql.DB) error {

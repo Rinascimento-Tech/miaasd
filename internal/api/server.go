@@ -100,10 +100,13 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("GET /api/events/{id}/attendance", s.requireAuth(s.handleGetAttendance))
 	mux.Handle("PUT /api/events/{id}/attendance", s.requireAuth(s.handleSaveAttendance))
 
-	// Enrollment Forms (admin + secretary)
+	// Enrollment Forms & Approval Queue
 	mux.Handle("GET /api/enroll-forms", s.requireRole(s.handleListEnrollForms, "admin", "secretary"))
 	mux.Handle("POST /api/enroll-forms", s.requireRole(s.handleCreateEnrollForm, "admin", "secretary"))
 	mux.Handle("DELETE /api/enroll-forms/{id}", s.requireRole(s.handleDeleteEnrollForm, "admin", "secretary"))
+	mux.Handle("GET /api/enroll-submissions", s.requireRole(s.handleListEnrollSubmissions, "admin", "secretary"))
+	mux.Handle("POST /api/enroll-submissions/{id}/approve", s.requireRole(s.handleApproveEnrollSubmission, "admin", "secretary"))
+	mux.Handle("POST /api/enroll-submissions/{id}/reject", s.requireRole(s.handleRejectEnrollSubmission, "admin", "secretary"))
 
 	// File Attachments
 	mux.Handle("GET /api/attachments", s.requireAuth(s.handleListAttachments))

@@ -546,3 +546,112 @@ func TestImportExportAndStaffRBAC(t *testing.T) {
 		t.Fatalf("expected 201 for coach creating U16 event, got %d: %s", r.Code, r.Body.String())
 	}
 }
+
+func TestAdvancedEnrollmentConsentsApprovalAndRenewal(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+
+	srv := api.NewServer(conn, ":memory:", nil)
+	h := srv.Routes(nil)
+
+	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
+		"club_name":   "ASD Enroll Test",
+		"season_name": "2026/27",
+		"admin_name":  "Admin",
+		"email":       "admin@enroll.it",
+		"password":    "password123",
+	}, nil)
+	cookies := rec.Result().Cookies()
+
+	// Create form with approval queue + signature required
+	rec = doJSON(t, h, "POST", "/api/enroll-forms", map[string]any{
+		"title":             "Campus Estivo 2027",
+		"preset":            "summer_camp",
+		"default_fee_cents": 12000,
+		"require_approval":  true,
+		"allow_renewal":     true,
+		"require_signature": true,
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create form = %d: %s", rec.Code, rec.Body.String())
+	}
+	var form api.EnrollForm
+	_ = json.Unmarshal(rec.Body.Bytes(), &form)
+
+	// Missing signature must fail
+	rec = doJSON(t, h, "POST", "/api/public/enroll/"+form.Slug, map[string]any{
+		"first_name": "Anna",
+		"last_name":  "Riva",
+		"tax_code":   "RVANNA14C50F205K",
+		"consents_accepted": map[string]bool{
+			"gdpr_privacy":    true,
+			"club_regulation": true,
+		},
+	}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when signature missing, got %d", rec.Code)
+	}
+
+	// Valid submission goes to pending queue
+	rec = doJSON(t, h, "POST", "/api/public/enroll/"+form.Slug, map[string]any{
+		"first_name": "Anna",
+		"last_name":  "Riva",
+		"tax_code":   "RVANNA14C50F205K",
+		"kit_size":   "S",
+		"consents_accepted": map[string]bool{
+			"gdpr_privacy":    true,
+			"club_regulation": true,
+			"photo_video":     true,
+		},
+		"signature_data": "data:image/png;base64,iVBORw0KGgo=",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("submit enroll = %d: %s", rec.Code, rec.Body.String())
+	}
+	var subResp struct {
+		Status       string `json:"status"`
+		SubmissionID string `json:"submission_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &subResp)
+	if subResp.Status != "pending" {
+		t.Fatalf("expected pending status, got %s", subResp.Status)
+	}
+
+	// Approve submission -> creates athlete + order
+	rec = doJSON(t, h, "POST", "/api/enroll-submissions/"+subResp.SubmissionID+"/approve", nil, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Re-submit with same tax code -> renewal updates existing athlete instead of duplicating
+	rec = doJSON(t, h, "POST", "/api/public/enroll/"+form.Slug, map[string]any{
+		"first_name": "Anna",
+		"last_name":  "Riva",
+		"tax_code":   "RVANNA14C50F205K",
+		"email":      "anna@example.it",
+		"consents_accepted": map[string]bool{
+			"gdpr_privacy":    true,
+			"club_regulation": true,
+		},
+		"signature_data": "data:image/png;base64,iVBORw0KGgo=",
+	}, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &subResp)
+	rec = doJSON(t, h, "POST", "/api/enroll-submissions/"+subResp.SubmissionID+"/approve", nil, cookies)
+	var appResp struct {
+		Renewed bool `json:"renewed"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &appResp)
+	if !appResp.Renewed {
+		t.Fatalf("expected renewed=true on matching tax code")
+	}
+
+	rec = doJSON(t, h, "GET", "/api/athletes", nil, cookies)
+	var athletes []api.Athlete
+	_ = json.Unmarshal(rec.Body.Bytes(), &athletes)
+	if len(athletes) != 1 || athletes[0].Email != "anna@example.it" {
+		t.Fatalf("expected 1 renewed athlete with updated email, got %+v", athletes)
+	}
+}

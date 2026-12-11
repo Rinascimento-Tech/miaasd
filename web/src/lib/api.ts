@@ -161,6 +161,21 @@ export interface AttendanceEntry {
   status: '' | 'present' | 'absent' | 'excused'
 }
 
+export interface ConsentItem {
+  key: string
+  version: string
+  title: string
+  text: string
+  required: boolean
+}
+
+export interface EnrollFieldsConfig {
+  ask_kit_size: boolean
+  ask_medical: boolean
+  ask_guardian: boolean
+  custom_questions: string[]
+}
+
 export interface EnrollForm {
   id: string
   season_id: string
@@ -169,9 +184,40 @@ export interface EnrollForm {
   slug: string
   title: string
   description: string
+  preset: 'annual' | 'summer_camp' | 'trial'
   default_fee_cents: number
   privacy_text: string
+  require_approval: boolean
+  allow_renewal: boolean
+  require_signature: boolean
+  fields_config: EnrollFieldsConfig
+  consents_config: ConsentItem[]
   is_active: boolean
+  pending_count: number
+}
+
+export interface EnrollSubmission {
+  id: string
+  form_id: string
+  form_title: string
+  status: 'pending' | 'approved' | 'rejected'
+  athlete_id: string
+  payload: {
+    first_name: string
+    last_name: string
+    tax_code?: string
+    birth_date?: string
+    email?: string
+    phone?: string
+    guardian_name?: string
+    kit_size?: string
+    custom_answers?: Record<string, string>
+  }
+  consents: { key: string; version: string; accepted: boolean; accepted_at: string }[]
+  signature_data: string
+  notes: string
+  reviewed_at: string
+  created_at: string
 }
 
 export interface DashboardData {
