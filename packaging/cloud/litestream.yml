@@ -1,0 +1,12 @@
+# Litestream continuous SQLite replication to S3-compatible storage (Cloudflare R2 / AWS S3 / Hetzner)
+# Usage: litestream replicate -config packaging/cloud/litestream.yml
+dbs:
+  - path: /var/lib/miaasd/tenants/*/miaasd.db
+    replicas:
+      - type: s3
+        bucket: ${MIAASD_BACKUP_BUCKET}
+        endpoint: ${MIAASD_S3_ENDPOINT}
+        region: ${MIAASD_S3_REGION}
+        path: litestream/miaasd
+        sync-interval: 10s
+        retention: 720h

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/baldarn/miaasd/internal/auth"
+	"github.com/baldarn/miaasd/internal/bridge"
 	"github.com/baldarn/miaasd/internal/storage"
 	"github.com/google/uuid"
 )
@@ -23,6 +24,7 @@ type Server struct {
 	DB      *sql.DB
 	DBPath  string
 	Store   storage.Store
+	Bridge  *bridge.Client
 	storeMu sync.Mutex
 }
 
@@ -153,12 +155,14 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("GET /api/attachments/{id}", s.requireAuth(s.handleGetAttachment))
 	mux.Handle("DELETE /api/attachments/{id}", s.requireRole(s.handleDeleteAttachment, "admin", "secretary"))
 
-	// Automated Email Notifications & Reminders (#8)
+	// Automated Email Notifications & Reminders (#8) & Bridge Tunnel (#2)
 	mux.Handle("GET /api/notifications/settings", s.requireRole(s.handleGetNotificationSettings, "admin"))
 	mux.Handle("PUT /api/notifications/settings", s.requireRole(s.handleUpdateNotificationSettings, "admin"))
 	mux.Handle("GET /api/notifications/logs", s.requireRole(s.handleListNotificationLogs, "admin", "secretary"))
 	mux.Handle("POST /api/notifications/test", s.requireRole(s.handleTestNotification, "admin"))
 	mux.Handle("POST /api/notifications/run-now", s.requireRole(s.handleRunNotificationsNow, "admin"))
+	mux.Handle("GET /api/bridge/settings", s.requireRole(s.handleGetBridgeSettings, "admin"))
+	mux.Handle("PUT /api/bridge/settings", s.requireRole(s.handleUpdateBridgeSettings, "admin"))
 
 	// Document Templates (#12), Custom Fields & Renewal/Archive (#19), Membership Cards (#20)
 	mux.Handle("GET /api/doc-templates", s.requireRole(s.handleListDocTemplates, "admin", "secretary"))

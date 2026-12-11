@@ -1,6 +1,17 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play } from 'lucide-react'
+import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play, Globe } from 'lucide-react'
 import { apiFetch, uploadAttachment, type Club, type Season } from '../lib/api'
+
+interface BridgeSettings {
+  enabled: boolean
+  relay_addr: string
+  slug: string
+  token: string
+  domain: string
+  state: string
+  public_url: string
+  last_error: string
+}
 
 interface NotifySettings {
   enabled: boolean
@@ -33,11 +44,13 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
   const [uploading, setUploading] = useState<'logo' | 'signature' | null>(null)
   const [notif, setNotif] = useState<NotifySettings | null>(null)
   const [notifMsg, setNotifMsg] = useState('')
+  const [bridge, setBridge] = useState<BridgeSettings | null>(null)
 
   function load() {
     apiFetch<Club>('/api/club').then(setClub).catch(() => {})
     apiFetch<Season[]>('/api/seasons').then(setSeasons).catch(() => {})
     apiFetch<NotifySettings>('/api/notifications/settings').then(setNotif).catch(() => {})
+    apiFetch<BridgeSettings>('/api/bridge/settings').then(setBridge).catch(() => {})
   }
 
   useEffect(load, [])
@@ -126,6 +139,13 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
     await apiFetch('/api/notifications/settings', { method: 'PUT', body: JSON.stringify(notif) })
     setNotifMsg('Impostazioni email salvate')
     setTimeout(() => setNotifMsg(''), 3000)
+  }
+
+  async function saveBridge(e: FormEvent) {
+    e.preventDefault()
+    if (!bridge) return
+    const updated = await apiFetch<BridgeSettings>('/api/bridge/settings', { method: 'PUT', body: JSON.stringify(bridge) })
+    setBridge(updated)
   }
 
   async function runNotifCheck(dryRun: boolean) {
@@ -717,6 +737,77 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
               <Play className="w-3.5 h-3.5" /> Simula controllo scadenze
             </button>
           </div>
+        </form>
+      )}
+
+      {/* Built-in HTTPS Reverse Tunnel Bridge (#2) */}
+      {bridge && (
+        <form onSubmit={saveBridge} className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                <Globe className="w-4 h-4 text-emerald-600" /> Accesso HTTPS pubblico (Reverse Tunnel Bridge)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Raggiungi i moduli di iscrizione e il portale soci da internet senza aprire porte sul router
+              </p>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                bridge.state === 'connected'
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : bridge.state === 'connecting'
+                  ? 'bg-amber-100 text-amber-800'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              {bridge.state}
+            </span>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={bridge.enabled}
+              onChange={(e) => setBridge({ ...bridge, enabled: e.target.checked })}
+            />
+            Attiva tunnel HTTPS verso {bridge.relay_addr || 'relay.miaasd.it:9443'}
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              placeholder="Sottodominio società (es. volley-milano)"
+              value={bridge.slug}
+              onChange={(e) => setBridge({ ...bridge, slug: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              type="password"
+              placeholder="Token pairing Bridge"
+              value={bridge.token}
+              onChange={(e) => setBridge({ ...bridge, token: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              placeholder="Relay (relay.miaasd.it:9443)"
+              value={bridge.relay_addr}
+              onChange={(e) => setBridge({ ...bridge, relay_addr: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          {bridge.public_url && (
+            <div className="text-xs text-emerald-800 bg-emerald-50 px-3 py-2 rounded-lg font-mono">
+              URL pubblico: {bridge.public_url}
+            </div>
+          )}
+          {bridge.last_error && (
+            <div className="text-xs text-red-700 bg-red-50 px-3 py-2 rounded-lg">{bridge.last_error}</div>
+          )}
+
+          <button className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium">
+            Salva e applica Bridge
+          </button>
         </form>
       )}
     </div>
