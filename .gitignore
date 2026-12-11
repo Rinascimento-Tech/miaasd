@@ -1,0 +1,21 @@
+# Binaries & build output
+dist/
+/miaasd
+/miaasd.exe
+*.db
+*.db-shm
+*.db-wal
+data/
+
+# Embedded web build (keep placeholder only)
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+
+# Frontend
+web/node_modules/
+web/dist/
+
+# OS / Editor
+.DS_Store
+.env
+.env.local

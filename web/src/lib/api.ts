@@ -1,0 +1,188 @@
+export interface User {
+  user_id: string
+  org_id: string
+  email: string
+  name: string
+  role: string
+}
+
+export interface Season {
+  id: string
+  name: string
+  start_date: string
+  end_date: string
+  is_active: boolean
+}
+
+export interface MeResponse {
+  user: User
+  org_name: string
+  active_season: { id: string; name: string }
+}
+
+export interface Club {
+  id: string
+  name: string
+  tax_code: string
+  vat_number: string
+  email: string
+  phone: string
+  address: string
+  city: string
+  president_name: string
+  federation: string
+  iban: string
+  notes: string
+}
+
+export interface Athlete {
+  id: string
+  first_name: string
+  last_name: string
+  tax_code: string
+  birth_date: string
+  email: string
+  phone: string
+  address: string
+  guardian_name: string
+  guardian_tax_code: string
+  guardian_email: string
+  guardian_phone: string
+  notes: string
+  status: string
+  medical_expires_at: string
+  medical_type: string
+  medical_status: 'valid' | 'expiring' | 'expired' | 'missing'
+  group_ids: string[]
+}
+
+export interface Group {
+  id: string
+  season_id: string
+  name: string
+  sport: string
+  coach_name: string
+  schedule_note: string
+  members_count: number
+}
+
+export interface Transaction {
+  id: string
+  order_id: string
+  amount_cents: number
+  method: string
+  paid_at: string
+  receipt_number: string
+  notes: string
+}
+
+export interface Order {
+  id: string
+  season_id: string
+  athlete_id: string
+  athlete_name: string
+  title: string
+  amount_cents: number
+  paid_cents: number
+  status: 'unpaid' | 'partial' | 'paid'
+  due_date: string
+  notes: string
+  transactions: Transaction[]
+}
+
+export interface Receipt {
+  id: string
+  receipt_number: string
+  amount_cents: number
+  method: string
+  paid_at: string
+  order_title: string
+  season_name: string
+  athlete_name: string
+  athlete_tax_code: string
+  athlete_birth_date: string
+  guardian_name: string
+  guardian_tax_code: string
+  club: Club
+}
+
+export interface CalendarEvent {
+  id: string
+  season_id: string
+  group_id: string
+  group_name: string
+  title: string
+  location: string
+  starts_at: string
+  ends_at: string
+  notes: string
+  present_count: number
+}
+
+export interface AttendanceEntry {
+  athlete_id: string
+  athlete_name: string
+  status: '' | 'present' | 'absent' | 'excused'
+}
+
+export interface EnrollForm {
+  id: string
+  season_id: string
+  group_id: string
+  group_name: string
+  slug: string
+  title: string
+  description: string
+  default_fee_cents: number
+  privacy_text: string
+  is_active: boolean
+}
+
+export interface DashboardData {
+  athletes_count: number
+  groups_count: number
+  medical: Record<'valid' | 'expiring' | 'expired' | 'missing', number>
+  medical_alerts: {
+    athlete_id: string
+    athlete_name: string
+    expires_at: string
+    status: 'expiring' | 'expired' | 'missing'
+  }[]
+  collected_cents: number
+  outstanding_cents: number
+  total_due_cents: number
+  upcoming_events: {
+    id: string
+    title: string
+    location: string
+    starts_at: string
+  }[]
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    ...init,
+  })
+  const text = await res.text()
+  const data = text ? JSON.parse(text) : null
+  if (!res.ok) {
+    throw new Error(data?.error || `Errore HTTP ${res.status}`)
+  }
+  return data as T
+}
+
+export function formatEuro(cents: number): string {
+  return new Intl.NumberFormat('it-IT', {
+    style: 'currency',
+    currency: 'EUR',
+  }).format((cents || 0) / 100)
+}
+
+export function formatDateIT(iso: string): string {
+  if (!iso) return '—'
+  const parts = iso.slice(0, 10).split('-')
+  if (parts.length !== 3) return iso
+  return `${parts[2]}/${parts[1]}/${parts[0]}`
+}
