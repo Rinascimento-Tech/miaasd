@@ -1,6 +1,32 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Plus, Search, HeartPulse, Trash2, X, Paperclip, FileText, ExternalLink, Upload } from 'lucide-react'
-import { apiFetch, formatDateIT, uploadAttachment, type Athlete, type Attachment, type Group } from '../lib/api'
+import { Plus, Search, HeartPulse, Trash2, X, Paperclip, FileText, ExternalLink, Upload, Download, FileSpreadsheet } from 'lucide-react'
+import {
+  apiFetch,
+  formatDateIT,
+  uploadAttachment,
+  type Athlete,
+  type Attachment,
+  type Group,
+  type ImportPreview,
+  type ImportResult,
+} from '../lib/api'
+
+const importFieldLabels: [string, string][] = [
+  ['first_name', 'Nome *'],
+  ['last_name', 'Cognome *'],
+  ['tax_code', 'Codice Fiscale'],
+  ['birth_date', 'Data di nascita'],
+  ['email', 'Email'],
+  ['phone', 'Telefono'],
+  ['address', 'Indirizzo'],
+  ['guardian_name', 'Genitore / Tutore'],
+  ['guardian_tax_code', 'CF Genitore'],
+  ['guardian_email', 'Email Genitore'],
+  ['medical_expires_at', 'Scadenza visita medica'],
+  ['medical_type', 'Tipo visita (agon./non agon.)'],
+  ['group_name', 'Gruppo / Squadra'],
+  ['notes', 'Note'],
+]
 
 const badgeMap = {
   valid: 'bg-emerald-100 text-emerald-700',
@@ -26,6 +52,15 @@ export function AthletesPage() {
   const [docFile, setDocFile] = useState<File | null>(null)
   const [docInputKey, setDocInputKey] = useState(0)
   const [docError, setDocError] = useState('')
+
+  const [showImport, setShowImport] = useState(false)
+  const [importFile, setImportFile] = useState<File | null>(null)
+  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null)
+  const [importMapping, setImportMapping] = useState<Record<string, string>>({})
+  const [duplicateMode, setDuplicateMode] = useState<'skip' | 'update'>('skip')
+  const [importResult, setImportResult] = useState<ImportResult | null>(null)
+  const [importError, setImportError] = useState('')
+  const [importing, setImporting] = useState(false)
 
   const [form, setForm] = useState({
     first_name: '',
@@ -127,6 +162,47 @@ export function AthletesPage() {
     setDocsList((prev) => prev.filter((d) => d.id !== id))
   }
 
+  async function handleSelectImportFile(file: File | null) {
+    setImportFile(file)
+    setImportPreview(null)
+    setImportResult(null)
+    setImportError('')
+    if (!file) return
+    const fd = new FormData()
+    fd.append('file', file)
+    try {
+      const res = await fetch('/api/athletes/import/preview', { method: 'POST', credentials: 'same-origin', body: fd })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Errore lettura file')
+      setImportPreview(data)
+      setImportMapping(data.suggested_mapping || {})
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Errore lettura file')
+    }
+  }
+
+  async function commitImport(e: FormEvent) {
+    e.preventDefault()
+    if (!importFile) return
+    setImporting(true)
+    setImportError('')
+    try {
+      const fd = new FormData()
+      fd.append('file', importFile)
+      fd.append('mapping', JSON.stringify(importMapping))
+      fd.append('duplicate_mode', duplicateMode)
+      const res = await fetch('/api/athletes/import/commit', { method: 'POST', credentials: 'same-origin', body: fd })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data?.error || 'Errore importazione')
+      setImportResult(data)
+      load()
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Errore importazione')
+    } finally {
+      setImporting(false)
+    }
+  }
+
   async function archiveAthlete(id: string) {
     if (!confirm('Archiviare questo atleta?')) return
     await apiFetch(`/api/athletes/${id}`, { method: 'DELETE' })
@@ -142,12 +218,40 @@ export function AthletesPage() {
           <h2 className="text-2xl font-bold text-slate-900">Atleti</h2>
           <p className="text-sm text-slate-500">Anagrafiche, genitori/tutori per 730 e scadenzario visite mediche</p>
         </div>
-        <button
-          onClick={() => setShowNew(true)}
-          className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium"
-        >
-          <Plus className="w-4 h-4" /> Nuovo atleta
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => {
+              setShowImport(true)
+              setImportFile(null)
+              setImportPreview(null)
+              setImportResult(null)
+              setImportError('')
+            }}
+            className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-sm font-medium"
+          >
+            <FileSpreadsheet className="w-4 h-4" /> Importa CSV/Excel
+          </button>
+          <a
+            href="/api/athletes/export?format=xlsx&scope=athletes"
+            className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-sm font-medium"
+            title="Esporta atleti in Excel (.xlsx)"
+          >
+            <Download className="w-4 h-4" /> Excel
+          </a>
+          <a
+            href="/api/athletes/export?format=csv&scope=medical"
+            className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-sm font-medium"
+            title="Esporta scadenzario visite in CSV"
+          >
+            <Download className="w-4 h-4" /> CSV Visite
+          </a>
+          <button
+            onClick={() => setShowNew(true)}
+            className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium"
+          >
+            <Plus className="w-4 h-4" /> Nuovo atleta
+          </button>
+        </div>
       </div>
 
       <div className="relative max-w-sm">
@@ -516,6 +620,158 @@ export function AthletesPage() {
                 ))
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {/* Import CSV / Excel Wizard Modal */}
+      {showImport && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg">Importa atleti da CSV o Excel (.xlsx)</h3>
+              <button type="button" onClick={() => setShowImport(false)}>
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-600">
+                1. Seleziona file (.csv o .xlsx — es. export da Excel, Golee o portali federali)
+              </label>
+              <input
+                type="file"
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                onChange={(e) => handleSelectImportFile(e.target.files?.[0] || null)}
+                className="w-full text-sm text-slate-600"
+              />
+            </div>
+
+            {importError && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{importError}</div>
+            )}
+
+            {importPreview && !importResult && (
+              <form onSubmit={commitImport} className="space-y-4 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                  <span>
+                    Trovate <strong>{importPreview.total_rows}</strong> righe in <strong>{importPreview.filename}</strong>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span>Codice Fiscale duplicato:</span>
+                    <select
+                      value={duplicateMode}
+                      onChange={(e) => setDuplicateMode(e.target.value as 'skip' | 'update')}
+                      className="rounded border border-slate-300 px-2 py-1 text-xs"
+                    >
+                      <option value="skip">Salta riga</option>
+                      <option value="update">Aggiorna atleta esistente</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-xs font-semibold text-slate-700 mb-2">2. Verifica mappatura colonne</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {importFieldLabels.map(([field, label]) => (
+                      <div key={field} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-600 truncate">{label}</span>
+                        <select
+                          value={importMapping[field] || ''}
+                          onChange={(e) => setImportMapping({ ...importMapping, [field]: e.target.value })}
+                          className="w-40 rounded border border-slate-300 px-2 py-1 text-xs"
+                        >
+                          <option value="">— Ignora —</option>
+                          {importPreview.headers.map((h) => (
+                            <option key={h} value={h}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {importPreview.sample_rows.length > 0 && (
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 border-b border-slate-200">
+                        <tr>
+                          {importPreview.headers.map((h) => (
+                            <th key={h} className="px-2 py-1.5 font-medium text-slate-600 whitespace-nowrap">
+                              {h}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {importPreview.sample_rows.map((r, idx) => (
+                          <tr key={idx}>
+                            {r.map((cell, ci) => (
+                              <td key={ci} className="px-2 py-1 text-slate-700 whitespace-nowrap">
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowImport(false)}
+                    className="px-3 py-2 text-sm text-slate-600"
+                  >
+                    Annulla
+                  </button>
+                  <button
+                    disabled={importing}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50"
+                  >
+                    {importing ? 'Importazione...' : `Importa ${importPreview.total_rows} righe`}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {importResult && (
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="bg-emerald-50 rounded-lg p-3">
+                    <div className="text-lg font-bold text-emerald-700">{importResult.created}</div>
+                    <div className="text-xs text-emerald-800">Creati</div>
+                  </div>
+                  <div className="bg-blue-50 rounded-lg p-3">
+                    <div className="text-lg font-bold text-blue-700">{importResult.updated}</div>
+                    <div className="text-xs text-blue-800">Aggiornati</div>
+                  </div>
+                  <div className="bg-slate-100 rounded-lg p-3">
+                    <div className="text-lg font-bold text-slate-700">{importResult.skipped}</div>
+                    <div className="text-xs text-slate-600">Saltati</div>
+                  </div>
+                </div>
+                {importResult.errors.length > 0 && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1 max-h-36 overflow-y-auto">
+                    {importResult.errors.map((er, i) => (
+                      <div key={i}>
+                        Riga {er.row}: {er.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => setShowImport(false)}
+                    className="bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-medium"
+                  >
+                    Chiudi
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

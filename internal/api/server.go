@@ -45,55 +45,71 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
 	mux.HandleFunc("GET /api/public/enroll/{slug}", s.handlePublicGetEnrollForm)
 	mux.HandleFunc("POST /api/public/enroll/{slug}", s.handlePublicSubmitEnrollForm)
+	mux.HandleFunc("GET /api/public/invite/{token}", s.handlePublicGetInvite)
+	mux.HandleFunc("POST /api/public/invite/{token}", s.handlePublicAcceptInvite)
 
 	// Protected routes
 	mux.Handle("GET /api/me", s.requireAuth(s.handleMe))
 	mux.Handle("GET /api/dashboard", s.requireAuth(s.handleDashboard))
 
-	// Club & Seasons
+	// Club & Seasons (admin for mutations & backup)
 	mux.Handle("GET /api/club", s.requireAuth(s.handleGetClub))
-	mux.Handle("PUT /api/club", s.requireAuth(s.handleUpdateClub))
-	mux.Handle("GET /api/club/backup", s.requireAuth(s.handleDownloadBackup))
+	mux.Handle("PUT /api/club", s.requireRole(s.handleUpdateClub, "admin"))
+	mux.Handle("GET /api/club/backup", s.requireRole(s.handleDownloadBackup, "admin"))
 	mux.Handle("GET /api/seasons", s.requireAuth(s.handleListSeasons))
-	mux.Handle("POST /api/seasons", s.requireAuth(s.handleCreateSeason))
-	mux.Handle("POST /api/seasons/{id}/activate", s.requireAuth(s.handleActivateSeason))
+	mux.Handle("POST /api/seasons", s.requireRole(s.handleCreateSeason, "admin"))
+	mux.Handle("POST /api/seasons/{id}/activate", s.requireRole(s.handleActivateSeason, "admin"))
 
-	// Athletes, Medical Certificates & Groups
+	// Athletes, Medical Certificates, Import/Export & Groups
 	mux.Handle("GET /api/athletes", s.requireAuth(s.handleListAthletes))
-	mux.Handle("POST /api/athletes", s.requireAuth(s.handleCreateAthlete))
-	mux.Handle("PUT /api/athletes/{id}", s.requireAuth(s.handleUpdateAthlete))
-	mux.Handle("DELETE /api/athletes/{id}", s.requireAuth(s.handleDeleteAthlete))
-	mux.Handle("POST /api/athletes/{id}/medical", s.requireAuth(s.handleAddMedicalCert))
+	mux.Handle("POST /api/athletes", s.requireRole(s.handleCreateAthlete, "admin", "secretary"))
+	mux.Handle("PUT /api/athletes/{id}", s.requireRole(s.handleUpdateAthlete, "admin", "secretary"))
+	mux.Handle("DELETE /api/athletes/{id}", s.requireRole(s.handleDeleteAthlete, "admin", "secretary"))
+	mux.Handle("POST /api/athletes/{id}/medical", s.requireRole(s.handleAddMedicalCert, "admin", "secretary"))
+	mux.Handle("POST /api/athletes/import/preview", s.requireRole(s.handleImportPreview, "admin", "secretary"))
+	mux.Handle("POST /api/athletes/import/commit", s.requireRole(s.handleImportCommit, "admin", "secretary"))
+	mux.Handle("GET /api/athletes/export", s.requireRole(s.handleExportAthletes, "admin", "secretary"))
 
 	mux.Handle("GET /api/groups", s.requireAuth(s.handleListGroups))
-	mux.Handle("POST /api/groups", s.requireAuth(s.handleCreateGroup))
-	mux.Handle("DELETE /api/groups/{id}", s.requireAuth(s.handleDeleteGroup))
-	mux.Handle("POST /api/groups/{id}/members", s.requireAuth(s.handleSetGroupMembers))
+	mux.Handle("POST /api/groups", s.requireRole(s.handleCreateGroup, "admin", "secretary"))
+	mux.Handle("DELETE /api/groups/{id}", s.requireRole(s.handleDeleteGroup, "admin", "secretary"))
+	mux.Handle("POST /api/groups/{id}/members", s.requireRole(s.handleSetGroupMembers, "admin", "secretary"))
 
-	// Finance: Orders, Payments & Receipts
-	mux.Handle("GET /api/orders", s.requireAuth(s.handleListOrders))
-	mux.Handle("POST /api/orders", s.requireAuth(s.handleCreateOrder))
-	mux.Handle("DELETE /api/orders/{id}", s.requireAuth(s.handleDeleteOrder))
-	mux.Handle("POST /api/orders/{id}/payments", s.requireAuth(s.handleRecordPayment))
-	mux.Handle("GET /api/receipts/{id}", s.requireAuth(s.handleGetReceipt))
+	// Staff & Users (RBAC)
+	mux.Handle("GET /api/staff", s.requireRole(s.handleListStaff, "admin", "secretary"))
+	mux.Handle("POST /api/staff", s.requireRole(s.handleCreateStaff, "admin"))
+	mux.Handle("PUT /api/staff/{id}", s.requireRole(s.handleUpdateStaff, "admin"))
+	mux.Handle("DELETE /api/staff/{id}", s.requireRole(s.handleDeleteStaff, "admin"))
+	mux.Handle("GET /api/users", s.requireRole(s.handleListUsers, "admin"))
+	mux.Handle("POST /api/users/invite", s.requireRole(s.handleInviteUser, "admin"))
+	mux.Handle("PUT /api/users/{id}/role", s.requireRole(s.handleUpdateUserRole, "admin"))
+	mux.Handle("DELETE /api/users/{id}", s.requireRole(s.handleDeleteUser, "admin"))
+	mux.Handle("DELETE /api/users/invites/{token}", s.requireRole(s.handleRevokeInvite, "admin"))
 
-	// Calendar & Attendance
+	// Finance: Orders, Payments & Receipts (admin + secretary)
+	mux.Handle("GET /api/orders", s.requireRole(s.handleListOrders, "admin", "secretary"))
+	mux.Handle("POST /api/orders", s.requireRole(s.handleCreateOrder, "admin", "secretary"))
+	mux.Handle("DELETE /api/orders/{id}", s.requireRole(s.handleDeleteOrder, "admin", "secretary"))
+	mux.Handle("POST /api/orders/{id}/payments", s.requireRole(s.handleRecordPayment, "admin", "secretary"))
+	mux.Handle("GET /api/receipts/{id}", s.requireRole(s.handleGetReceipt, "admin", "secretary"))
+
+	// Calendar & Attendance (all roles; coaches scoped to assigned groups)
 	mux.Handle("GET /api/events", s.requireAuth(s.handleListEvents))
 	mux.Handle("POST /api/events", s.requireAuth(s.handleCreateEvent))
 	mux.Handle("DELETE /api/events/{id}", s.requireAuth(s.handleDeleteEvent))
 	mux.Handle("GET /api/events/{id}/attendance", s.requireAuth(s.handleGetAttendance))
 	mux.Handle("PUT /api/events/{id}/attendance", s.requireAuth(s.handleSaveAttendance))
 
-	// Enrollment Forms
-	mux.Handle("GET /api/enroll-forms", s.requireAuth(s.handleListEnrollForms))
-	mux.Handle("POST /api/enroll-forms", s.requireAuth(s.handleCreateEnrollForm))
-	mux.Handle("DELETE /api/enroll-forms/{id}", s.requireAuth(s.handleDeleteEnrollForm))
+	// Enrollment Forms (admin + secretary)
+	mux.Handle("GET /api/enroll-forms", s.requireRole(s.handleListEnrollForms, "admin", "secretary"))
+	mux.Handle("POST /api/enroll-forms", s.requireRole(s.handleCreateEnrollForm, "admin", "secretary"))
+	mux.Handle("DELETE /api/enroll-forms/{id}", s.requireRole(s.handleDeleteEnrollForm, "admin", "secretary"))
 
 	// File Attachments
 	mux.Handle("GET /api/attachments", s.requireAuth(s.handleListAttachments))
-	mux.Handle("POST /api/attachments", s.requireAuth(s.handleUploadAttachment))
+	mux.Handle("POST /api/attachments", s.requireRole(s.handleUploadAttachment, "admin", "secretary"))
 	mux.Handle("GET /api/attachments/{id}", s.requireAuth(s.handleGetAttachment))
-	mux.Handle("DELETE /api/attachments/{id}", s.requireAuth(s.handleDeleteAttachment))
+	mux.Handle("DELETE /api/attachments/{id}", s.requireRole(s.handleDeleteAttachment, "admin", "secretary"))
 
 	// Embedded SPA fallback
 	if spaHandler != nil {
@@ -121,6 +137,21 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), principalKey, p)
 		next(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) requireRole(next http.HandlerFunc, roles ...string) http.Handler {
+	allowed := map[string]bool{}
+	for _, r := range roles {
+		allowed[r] = true
+	}
+	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		p := principalFrom(r)
+		if p == nil || !allowed[p.Role] {
+			writeError(w, http.StatusForbidden, "Permessi insufficienti per questa operazione")
+			return
+		}
+		next(w, r)
 	})
 }
 

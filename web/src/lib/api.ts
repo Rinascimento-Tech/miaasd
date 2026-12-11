@@ -195,6 +195,56 @@ export interface DashboardData {
   }[]
 }
 
+export interface StaffMember {
+  id: string
+  category: 'technical' | 'managerial'
+  first_name: string
+  last_name: string
+  tax_code: string
+  email: string
+  phone: string
+  role_title: string
+  qualification: string
+  qualification_expires_at: string
+  user_id: string
+  notes: string
+  group_ids: string[]
+}
+
+export interface UserAccount {
+  id: string
+  email: string
+  name: string
+  role: 'admin' | 'secretary' | 'coach'
+  created_at: string
+}
+
+export interface UserInvite {
+  token: string
+  email: string
+  name: string
+  role: 'admin' | 'secretary' | 'coach'
+  staff_id: string
+  expires_at: string
+  accepted_at: string
+  invite_url: string
+}
+
+export interface ImportPreview {
+  filename: string
+  headers: string[]
+  sample_rows: string[][]
+  total_rows: number
+  suggested_mapping: Record<string, string>
+}
+
+export interface ImportResult {
+  created: number
+  updated: number
+  skipped: number
+  errors: { row: number; message: string }[]
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'same-origin',

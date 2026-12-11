@@ -25,6 +25,10 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []Event{})
 		return
 	}
+	var coachAllowed map[string]bool
+	if p.Role == "coach" {
+		coachAllowed = s.coachAssignedGroupIDs(p)
+	}
 	rows, err := s.DB.Query(`
 		SELECT e.id, e.season_id, COALESCE(e.group_id, ''), COALESCE(g.name, ''),
 		       e.title, e.location, e.starts_at, e.ends_at, e.notes,
@@ -44,6 +48,9 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var e Event
 		if err := rows.Scan(&e.ID, &e.SeasonID, &e.GroupID, &e.GroupName, &e.Title, &e.Location, &e.StartsAt, &e.EndsAt, &e.Notes, &e.PresentCount); err == nil {
+			if coachAllowed != nil && e.GroupID != "" && !coachAllowed[e.GroupID] {
+				continue
+			}
 			out = append(out, e)
 		}
 	}
@@ -72,7 +79,15 @@ func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 	e.SeasonID = seasonID
 	var groupID any
 	if cleanStr(e.GroupID) != "" {
-		groupID = cleanStr(e.GroupID)
+		gid := cleanStr(e.GroupID)
+		if p.Role == "coach" && !s.coachAssignedGroupIDs(p)[gid] {
+			writeError(w, http.StatusForbidden, "Non sei assegnato a questo gruppo")
+			return
+		}
+		groupID = gid
+	} else if p.Role == "coach" {
+		writeError(w, http.StatusForbidden, "Gli allenatori possono creare eventi solo per i propri gruppi")
+		return
 	}
 	_, err = s.DB.Exec(`
 		INSERT INTO events (id, org_id, season_id, group_id, title, location, starts_at, ends_at, notes, created_at)
@@ -88,6 +103,17 @@ func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	id := r.PathValue("id")
+	if p.Role == "coach" {
+		var groupID sql.NullString
+		if err := s.DB.QueryRow(`SELECT group_id FROM events WHERE id = ? AND org_id = ?`, id, p.OrgID).Scan(&groupID); err != nil {
+			writeError(w, http.StatusNotFound, "Evento non trovato")
+			return
+		}
+		if !groupID.Valid || !s.coachAssignedGroupIDs(p)[groupID.String] {
+			writeError(w, http.StatusForbidden, "Non sei assegnato al gruppo di questo evento")
+			return
+		}
+	}
 	res, err := s.DB.Exec(`DELETE FROM events WHERE id = ? AND org_id = ?`, id, p.OrgID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore eliminazione evento")
@@ -113,6 +139,10 @@ func (s *Server) handleGetAttendance(w http.ResponseWriter, r *http.Request) {
 	var groupID sql.NullString
 	if err := s.DB.QueryRow(`SELECT group_id FROM events WHERE id = ? AND org_id = ?`, eventID, p.OrgID).Scan(&groupID); err != nil {
 		writeError(w, http.StatusNotFound, "Evento non trovato")
+		return
+	}
+	if p.Role == "coach" && (!groupID.Valid || !s.coachAssignedGroupIDs(p)[groupID.String]) {
+		writeError(w, http.StatusForbidden, "Non sei assegnato al gruppo di questo evento")
 		return
 	}
 
@@ -156,9 +186,13 @@ func (s *Server) handleSaveAttendance(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	eventID := r.PathValue("id")
 
-	var exists int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE id = ? AND org_id = ?`, eventID, p.OrgID).Scan(&exists); err != nil || exists == 0 {
+	var groupID sql.NullString
+	if err := s.DB.QueryRow(`SELECT group_id FROM events WHERE id = ? AND org_id = ?`, eventID, p.OrgID).Scan(&groupID); err != nil {
 		writeError(w, http.StatusNotFound, "Evento non trovato")
+		return
+	}
+	if p.Role == "coach" && (!groupID.Valid || !s.coachAssignedGroupIDs(p)[groupID.String]) {
+		writeError(w, http.StatusForbidden, "Non sei assegnato al gruppo di questo evento")
 		return
 	}
 

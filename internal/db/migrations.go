@@ -170,6 +170,41 @@ CREATE TABLE IF NOT EXISTS attachments (
 	created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS staff_members (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	category TEXT NOT NULL DEFAULT 'technical',
+	first_name TEXT NOT NULL,
+	last_name TEXT NOT NULL,
+	tax_code TEXT NOT NULL DEFAULT '',
+	email TEXT NOT NULL DEFAULT '',
+	phone TEXT NOT NULL DEFAULT '',
+	role_title TEXT NOT NULL DEFAULT '',
+	qualification TEXT NOT NULL DEFAULT '',
+	qualification_expires_at TEXT NOT NULL DEFAULT '',
+	user_id TEXT NOT NULL DEFAULT '',
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS staff_groups (
+	staff_id TEXT NOT NULL REFERENCES staff_members(id) ON DELETE CASCADE,
+	group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+	PRIMARY KEY (staff_id, group_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_invites (
+	token TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	email TEXT NOT NULL,
+	name TEXT NOT NULL,
+	role TEXT NOT NULL DEFAULT 'coach',
+	staff_id TEXT NOT NULL DEFAULT '',
+	expires_at TEXT NOT NULL,
+	accepted_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -178,6 +213,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_org_season ON orders(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_order ON transactions(order_id);
 CREATE INDEX IF NOT EXISTS idx_events_org_season ON events(org_id, season_id, starts_at);
 CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(org_id, entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_staff_org ON staff_members(org_id, category);
+CREATE INDEX IF NOT EXISTS idx_invites_org ON user_invites(org_id);
 `
 
 type columnMigration struct {

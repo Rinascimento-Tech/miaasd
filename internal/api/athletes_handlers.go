@@ -98,6 +98,21 @@ func (s *Server) handleListAthletes(w http.ResponseWriter, r *http.Request) {
 			out[i].GroupIDs = gids
 		}
 	}
+
+	// Coaches only see athletes in their assigned groups
+	if p.Role == "coach" {
+		allowedGroups := s.coachAssignedGroupIDs(p)
+		filtered := []Athlete{}
+		for _, a := range out {
+			for _, gid := range a.GroupIDs {
+				if allowedGroups[gid] {
+					filtered = append(filtered, a)
+					break
+				}
+			}
+		}
+		out = filtered
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -268,6 +283,10 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []Group{})
 		return
 	}
+	var coachAllowed map[string]bool
+	if p.Role == "coach" {
+		coachAllowed = s.coachAssignedGroupIDs(p)
+	}
 	rows, err := s.DB.Query(`
 		SELECT g.id, g.season_id, g.name, g.sport, g.coach_name, g.schedule_note,
 		       (SELECT COUNT(*) FROM group_members gm JOIN athletes a ON a.id = gm.athlete_id WHERE gm.group_id = g.id AND a.status = 'active')
@@ -285,6 +304,9 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var g Group
 		if err := rows.Scan(&g.ID, &g.SeasonID, &g.Name, &g.Sport, &g.CoachName, &g.ScheduleNote, &g.MembersCount); err == nil {
+			if coachAllowed != nil && !coachAllowed[g.ID] {
+				continue
+			}
 			out = append(out, g)
 		}
 	}

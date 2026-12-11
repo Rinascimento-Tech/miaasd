@@ -379,3 +379,170 @@ func TestAttachmentsClubProfileAndZipBackup(t *testing.T) {
 		t.Fatalf("unexpected zip contents: hasDB=%v uploadsCount=%d", hasDB, uploadsCount)
 	}
 }
+
+func TestImportExportAndStaffRBAC(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+
+	srv := api.NewServer(conn, ":memory:", nil)
+	h := srv.Routes(nil)
+
+	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
+		"club_name":   "ASD Test RBAC",
+		"season_name": "2026/27",
+		"admin_name":  "Admin Boss",
+		"email":       "admin@rbac.it",
+		"password":    "password123",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup = %d: %s", rec.Code, rec.Body.String())
+	}
+	adminCookies := rec.Result().Cookies()
+
+	// 1. Bulk CSV import preview + commit (#5)
+	csvBody := "Nome;Cognome;Codice Fiscale;Data Nascita;Scadenza Visita;Gruppo\n" +
+		"Sara;Galli;GLLSRA12A41F205A;01/01/2012;30/06/2027;Under 16\n" +
+		"Luca;Moretti;MRTLCA11B02F205B;02/02/2011;15/05/2027;Under 18\n"
+
+	uploadCSV := func(path string, extra map[string]string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for k, v := range extra {
+			_ = mw.WriteField(k, v)
+		}
+		fw, _ := mw.CreateFormFile("file", "roster.csv")
+		_, _ = fw.Write([]byte(csvBody))
+		_ = mw.Close()
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		for _, c := range adminCookies {
+			req.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+
+	prevRec := uploadCSV("/api/athletes/import/preview", nil)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("preview = %d: %s", prevRec.Code, prevRec.Body.String())
+	}
+	commitRec := uploadCSV("/api/athletes/import/commit", map[string]string{"duplicate_mode": "skip"})
+	if commitRec.Code != http.StatusOK {
+		t.Fatalf("commit = %d: %s", commitRec.Code, commitRec.Body.String())
+	}
+	var impRes struct {
+		Created int `json:"created"`
+		Skipped int `json:"skipped"`
+	}
+	_ = json.Unmarshal(commitRec.Body.Bytes(), &impRes)
+	if impRes.Created != 2 {
+		t.Fatalf("expected 2 created athletes, got %+v", impRes)
+	}
+	// Re-importing same CSV with skip should skip both duplicates
+	commitRec2 := uploadCSV("/api/athletes/import/commit", map[string]string{"duplicate_mode": "skip"})
+	_ = json.Unmarshal(commitRec2.Body.Bytes(), &impRes)
+	if impRes.Created != 0 || impRes.Skipped != 2 {
+		t.Fatalf("expected 0 created, 2 skipped on re-import, got %+v", impRes)
+	}
+
+	// Export XLSX must return valid zip/xlsx
+	expReq := httptest.NewRequest(http.MethodGet, "/api/athletes/export?format=xlsx&scope=athletes", nil)
+	for _, c := range adminCookies {
+		expReq.AddCookie(c)
+	}
+	expRec := httptest.NewRecorder()
+	h.ServeHTTP(expRec, expReq)
+	if expRec.Code != http.StatusOK || !strings.Contains(expRec.Header().Get("Content-Type"), "spreadsheetml") {
+		t.Fatalf("export xlsx failed: code=%d ct=%s", expRec.Code, expRec.Header().Get("Content-Type"))
+	}
+
+	// 2. Staff & RBAC (#6): assign coach to Under 16 only
+	rec = doJSON(t, h, "GET", "/api/groups", nil, adminCookies)
+	var groups []api.Group
+	_ = json.Unmarshal(rec.Body.Bytes(), &groups)
+	var u16ID, u18ID string
+	for _, g := range groups {
+		if g.Name == "Under 16" {
+			u16ID = g.ID
+		} else if g.Name == "Under 18" {
+			u18ID = g.ID
+		}
+	}
+	if u16ID == "" || u18ID == "" {
+		t.Fatalf("expected auto-created groups Under 16 and Under 18, got %+v", groups)
+	}
+
+	rec = doJSON(t, h, "POST", "/api/staff", map[string]any{
+		"category":      "technical",
+		"first_name":    "Paolo",
+		"last_name":     "Coach",
+		"email":         "coach@rbac.it",
+		"qualification": "FIPAV 1° grado",
+		"group_ids":     []string{u16ID},
+	}, adminCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create staff = %d: %s", rec.Code, rec.Body.String())
+	}
+	var stMember api.StaffMember
+	_ = json.Unmarshal(rec.Body.Bytes(), &stMember)
+
+	rec = doJSON(t, h, "POST", "/api/users/invite", map[string]string{
+		"name":     "Paolo Coach",
+		"email":    "coach@rbac.it",
+		"role":     "coach",
+		"staff_id": stMember.ID,
+	}, adminCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("invite = %d: %s", rec.Code, rec.Body.String())
+	}
+	var inv api.UserInvite
+	_ = json.Unmarshal(rec.Body.Bytes(), &inv)
+
+	// Coach accepts invite
+	rec = doJSON(t, h, "POST", "/api/public/invite/"+inv.Token, map[string]string{
+		"name":     "Paolo Coach",
+		"password": "coachpassword",
+	}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("accept invite = %d: %s", rec.Code, rec.Body.String())
+	}
+	coachCookies := rec.Result().Cookies()
+
+	// Coach cannot access finance or update club (403)
+	if r := doJSON(t, h, "GET", "/api/orders", nil, coachCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for coach on /api/orders, got %d", r.Code)
+	}
+	if r := doJSON(t, h, "PUT", "/api/club", map[string]string{"name": "Hack"}, coachCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for coach on PUT /api/club, got %d", r.Code)
+	}
+
+	// Coach only sees Under 16 group and its 1 athlete
+	rec = doJSON(t, h, "GET", "/api/groups", nil, coachCookies)
+	var coachGroups []api.Group
+	_ = json.Unmarshal(rec.Body.Bytes(), &coachGroups)
+	if len(coachGroups) != 1 || coachGroups[0].ID != u16ID {
+		t.Fatalf("coach should only see Under 16, got %+v", coachGroups)
+	}
+	rec = doJSON(t, h, "GET", "/api/athletes", nil, coachCookies)
+	var coachAthletes []api.Athlete
+	_ = json.Unmarshal(rec.Body.Bytes(), &coachAthletes)
+	if len(coachAthletes) != 1 || coachAthletes[0].FirstName != "Sara" {
+		t.Fatalf("coach should only see Sara (Under 16), got %+v", coachAthletes)
+	}
+
+	// Coach can create event for Under 16, forbidden for Under 18
+	if r := doJSON(t, h, "POST", "/api/events", map[string]string{
+		"group_id": u18ID, "title": "Allenamento U18", "starts_at": "2026-12-20T18:00",
+	}, coachCookies); r.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for coach creating U18 event, got %d", r.Code)
+	}
+	if r := doJSON(t, h, "POST", "/api/events", map[string]string{
+		"group_id": u16ID, "title": "Allenamento U16", "starts_at": "2026-12-20T18:00",
+	}, coachCookies); r.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for coach creating U16 event, got %d: %s", r.Code, r.Body.String())
+	}
+}

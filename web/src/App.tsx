@@ -7,12 +7,13 @@ import {
   Calendar,
   FileSignature,
   Building2,
+  UserCog,
   LogOut,
   ShieldCheck,
   Menu,
 } from 'lucide-react'
 import { apiFetch, type MeResponse } from './lib/api'
-import { LoginPage, SetupPage } from './pages/AuthPages'
+import { AcceptInvitePage, LoginPage, SetupPage } from './pages/AuthPages'
 import { DashboardPage } from './pages/DashboardPage'
 import { AthletesPage } from './pages/AthletesPage'
 import { GroupsPage } from './pages/GroupsPage'
@@ -20,23 +21,29 @@ import { FinancePage } from './pages/FinancePage'
 import { CalendarPage } from './pages/CalendarPage'
 import { EnrollFormsPage, PublicEnrollPage } from './pages/EnrollPages'
 import { ClubSettingsPage } from './pages/ClubSettingsPage'
+import { StaffPage } from './pages/StaffPage'
 
 const navItems = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'athletes', label: 'Atleti & Visite', icon: Users },
-  { id: 'groups', label: 'Gruppi / Squadre', icon: Layers },
-  { id: 'enroll', label: 'Iscrizioni online', icon: FileSignature },
-  { id: 'finance', label: 'Quote & Ricevute', icon: Wallet },
-  { id: 'calendar', label: 'Calendario & Presenze', icon: Calendar },
-  { id: 'club', label: 'Società & Backup', icon: Building2 },
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin', 'secretary', 'coach'] },
+  { id: 'athletes', label: 'Atleti & Visite', icon: Users, roles: ['admin', 'secretary', 'coach'] },
+  { id: 'groups', label: 'Gruppi / Squadre', icon: Layers, roles: ['admin', 'secretary', 'coach'] },
+  { id: 'enroll', label: 'Iscrizioni online', icon: FileSignature, roles: ['admin', 'secretary'] },
+  { id: 'finance', label: 'Quote & Ricevute', icon: Wallet, roles: ['admin', 'secretary'] },
+  { id: 'calendar', label: 'Calendario & Presenze', icon: Calendar, roles: ['admin', 'secretary', 'coach'] },
+  { id: 'staff', label: 'Staff & Utenti', icon: UserCog, roles: ['admin', 'secretary'] },
+  { id: 'club', label: 'Società & Backup', icon: Building2, roles: ['admin'] },
 ]
 
 export default function App() {
-  // Public enrollment route (/enroll/<slug>) works without login
+  // Public routes (/enroll/<slug>, /invite/<token>) work without login
   const path = window.location.pathname
   if (path.startsWith('/enroll/')) {
     const slug = path.replace('/enroll/', '').split('/')[0]
     return <PublicEnrollPage slug={slug} />
+  }
+  if (path.startsWith('/invite/')) {
+    const token = path.replace('/invite/', '').split('/')[0]
+    return <AcceptInvitePage token={token} />
   }
 
   const [loading, setLoading] = useState(true)
@@ -105,31 +112,36 @@ export default function App() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon
-            const active = tab === item.id
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  setTab(item.id)
-                  setMobileOpen(false)
-                }}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition ${
-                  active
-                    ? 'bg-emerald-50 text-emerald-800'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {item.label}
-              </button>
-            )
-          })}
+          {navItems
+            .filter((item) => item.roles.includes(me.user.role || 'admin'))
+            .map((item) => {
+              const Icon = item.icon
+              const active = tab === item.id
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    setTab(item.id)
+                    setMobileOpen(false)
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition ${
+                    active
+                      ? 'bg-emerald-50 text-emerald-800'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  {item.label}
+                </button>
+              )
+            })}
         </nav>
 
         <div className="p-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-          <span className="truncate">{me.user.name}</span>
+          <div className="min-w-0">
+            <div className="truncate font-medium text-slate-700">{me.user.name}</div>
+            <div className="text-[11px] uppercase tracking-wide text-slate-400">{me.user.role}</div>
+          </div>
           <button onClick={logout} title="Esci" className="text-slate-400 hover:text-red-600 p-1">
             <LogOut className="w-4 h-4" />
           </button>
@@ -153,6 +165,7 @@ export default function App() {
           {tab === 'enroll' && <EnrollFormsPage />}
           {tab === 'finance' && <FinancePage />}
           {tab === 'calendar' && <CalendarPage />}
+          {tab === 'staff' && <StaffPage currentUserRole={me.user.role} />}
           {tab === 'club' && <ClubSettingsPage onSeasonChanged={bootstrap} />}
         </main>
       </div>
