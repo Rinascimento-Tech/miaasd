@@ -3,19 +3,26 @@ package api
 import (
 	"database/sql"
 	"net/http"
+	"time"
 )
 
 type Event struct {
-	ID           string `json:"id"`
-	SeasonID     string `json:"season_id"`
-	GroupID      string `json:"group_id"`
-	GroupName    string `json:"group_name"`
-	Title        string `json:"title"`
-	Location     string `json:"location"`
-	StartsAt     string `json:"starts_at"`
-	EndsAt       string `json:"ends_at"`
-	Notes        string `json:"notes"`
-	PresentCount int    `json:"present_count"`
+	ID              string `json:"id"`
+	SeasonID        string `json:"season_id"`
+	GroupID         string `json:"group_id"`
+	GroupName       string `json:"group_name"`
+	VenueID         string `json:"venue_id"`
+	VenueName       string `json:"venue_name"`
+	RecurrenceID    string `json:"recurrence_id"`
+	Title           string `json:"title"`
+	Location        string `json:"location"`
+	StartsAt        string `json:"starts_at"`
+	EndsAt          string `json:"ends_at"`
+	Notes           string `json:"notes"`
+	PresentCount    int    `json:"present_count"`
+	RepeatWeekdays  []int  `json:"repeat_weekdays,omitempty"`
+	RepeatUntil     string `json:"repeat_until,omitempty"`
+	IgnoreConflicts bool   `json:"ignore_conflicts,omitempty"`
 }
 
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
@@ -31,10 +38,12 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.DB.Query(`
 		SELECT e.id, e.season_id, COALESCE(e.group_id, ''), COALESCE(g.name, ''),
-		       e.title, e.location, e.starts_at, e.ends_at, e.notes,
+		       e.venue_id, COALESCE(v.name || CASE WHEN v.space_name != '' THEN ' — ' || v.space_name ELSE '' END, ''),
+		       e.recurrence_id, e.title, e.location, e.starts_at, e.ends_at, e.notes,
 		       (SELECT COUNT(*) FROM attendances att WHERE att.event_id = e.id AND att.status = 'present')
 		FROM events e
 		LEFT JOIN groups g ON g.id = e.group_id
+		LEFT JOIN venues v ON v.id = e.venue_id
 		WHERE e.org_id = ? AND e.season_id = ?
 		ORDER BY e.starts_at DESC
 	`, p.OrgID, seasonID)
@@ -47,7 +56,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	out := []Event{}
 	for rows.Next() {
 		var e Event
-		if err := rows.Scan(&e.ID, &e.SeasonID, &e.GroupID, &e.GroupName, &e.Title, &e.Location, &e.StartsAt, &e.EndsAt, &e.Notes, &e.PresentCount); err == nil {
+		if err := rows.Scan(&e.ID, &e.SeasonID, &e.GroupID, &e.GroupName, &e.VenueID, &e.VenueName, &e.RecurrenceID, &e.Title, &e.Location, &e.StartsAt, &e.EndsAt, &e.Notes, &e.PresentCount); err == nil {
 			if coachAllowed != nil && e.GroupID != "" && !coachAllowed[e.GroupID] {
 				continue
 			}
@@ -89,14 +98,67 @@ func (s *Server) handleCreateEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "Gli allenatori possono creare eventi solo per i propri gruppi")
 		return
 	}
-	_, err = s.DB.Exec(`
-		INSERT INTO events (id, org_id, season_id, group_id, title, location, starts_at, ends_at, notes, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, e.ID, p.OrgID, seasonID, groupID, e.Title, cleanStr(e.Location), e.StartsAt, cleanStr(e.EndsAt), cleanStr(e.Notes), nowISO())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Errore creazione evento")
-		return
+	venueID := cleanStr(e.VenueID)
+	type occ struct{ start, end string }
+	occurrences := []occ{{start: e.StartsAt, end: cleanStr(e.EndsAt)}}
+	recID := ""
+
+	if len(e.RepeatWeekdays) > 0 && cleanStr(e.RepeatUntil) != "" {
+		if st, ok := parseEventTime(e.StartsAt); ok {
+			if until, err := time.Parse("2006-01-02", cleanStr(e.RepeatUntil)); err == nil {
+				dur := time.Hour
+				if en, ok2 := parseEventTime(e.EndsAt); ok2 && en.After(st) {
+					dur = en.Sub(st)
+				}
+				wdSet := map[time.Weekday]bool{}
+				for _, d := range e.RepeatWeekdays {
+					if d >= 0 && d <= 6 {
+						wdSet[time.Weekday(d)] = true
+					}
+				}
+				recID = newID()
+				occurrences = nil
+				cur := st
+				for !cur.After(until.Add(23*time.Hour+59*time.Minute)) && len(occurrences) < 120 {
+					if wdSet[cur.Weekday()] {
+						occurrences = append(occurrences, occ{
+							start: cur.Format("2006-01-02T15:04"),
+							end:   cur.Add(dur).Format("2006-01-02T15:04"),
+						})
+					}
+					cur = cur.AddDate(0, 0, 1)
+				}
+			}
+		}
 	}
+
+	if venueID != "" && !e.IgnoreConflicts {
+		for _, o := range occurrences {
+			if conflict, has := s.checkVenueConflict(p.OrgID, venueID, o.start, o.end); has {
+				writeError(w, http.StatusConflict, "Conflitto sede/spazio con evento: "+conflict)
+				return
+			}
+		}
+	}
+
+	now := nowISO()
+	firstID := ""
+	for _, o := range occurrences {
+		oid := newID()
+		if firstID == "" {
+			firstID = oid
+		}
+		_, err = s.DB.Exec(`
+			INSERT INTO events (id, org_id, season_id, group_id, venue_id, recurrence_id, title, location, starts_at, ends_at, notes, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, oid, p.OrgID, seasonID, groupID, venueID, recID, e.Title, cleanStr(e.Location), o.start, o.end, cleanStr(e.Notes), now)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Errore creazione evento")
+			return
+		}
+	}
+	e.ID = firstID
+	e.RecurrenceID = recID
 	writeJSON(w, http.StatusCreated, e)
 }
 

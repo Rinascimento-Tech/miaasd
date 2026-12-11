@@ -124,12 +124,18 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("POST /api/ledger", s.requireRole(s.handleCreateLedgerEntry, "admin", "secretary"))
 	mux.Handle("DELETE /api/ledger/{id}", s.requireRole(s.handleDeleteLedgerEntry, "admin", "secretary"))
 
-	// Calendar & Attendance (all roles; coaches scoped to assigned groups)
+	// Calendar, Venues, Attendance Analytics & QR Check-in (#13, #14)
 	mux.Handle("GET /api/events", s.requireAuth(s.handleListEvents))
 	mux.Handle("POST /api/events", s.requireAuth(s.handleCreateEvent))
 	mux.Handle("DELETE /api/events/{id}", s.requireAuth(s.handleDeleteEvent))
 	mux.Handle("GET /api/events/{id}/attendance", s.requireAuth(s.handleGetAttendance))
 	mux.Handle("PUT /api/events/{id}/attendance", s.requireAuth(s.handleSaveAttendance))
+	mux.Handle("GET /api/venues", s.requireAuth(s.handleListVenues))
+	mux.Handle("POST /api/venues", s.requireRole(s.handleCreateVenue, "admin", "secretary"))
+	mux.Handle("DELETE /api/venues/{id}", s.requireRole(s.handleDeleteVenue, "admin", "secretary"))
+	mux.Handle("GET /api/attendance/analytics", s.requireAuth(s.handleAttendanceAnalytics))
+	mux.Handle("GET /api/athletes/{id}/qr", s.requireAuth(s.handleGetAthleteQR))
+	mux.Handle("POST /api/checkin/scan", s.requireAuth(s.handleQRCheckinScan))
 
 	// Enrollment Forms & Approval Queue
 	mux.Handle("GET /api/enroll-forms", s.requireRole(s.handleListEnrollForms, "admin", "secretary"))

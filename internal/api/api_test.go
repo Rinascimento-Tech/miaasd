@@ -912,3 +912,77 @@ func TestDocsCustomFieldsRenewalAndTesseramenti(t *testing.T) {
 		t.Fatalf("unexpected renewal counts: %+v", ren)
 	}
 }
+
+func TestVenuesRecurringEventsAnalyticsAndQRCheckin(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+
+	srv := api.NewServer(conn, ":memory:", nil)
+	h := srv.Routes(nil)
+
+	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
+		"club_name": "ASD Palestra", "season_name": "2026/27", "admin_name": "Admin", "email": "admin@gym.it", "password": "password123",
+	}, nil)
+	cookies := rec.Result().Cookies()
+
+	// Create venue & overlapping event conflict test (#13)
+	rec = doJSON(t, h, "POST", "/api/venues", map[string]any{"name": "Palestra Comunale", "space_name": "Campo A"}, cookies)
+	var venue api.Venue
+	_ = json.Unmarshal(rec.Body.Bytes(), &venue)
+
+	rec = doJSON(t, h, "POST", "/api/events", map[string]any{
+		"title": "Allenamento", "venue_id": venue.ID, "starts_at": "2026-12-14T18:00", "ends_at": "2026-12-14T19:30",
+		"repeat_weekdays": []int{1, 3}, "repeat_until": "2026-12-21",
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create recurring event = %d: %s", rec.Code, rec.Body.String())
+	}
+	var ev api.Event
+	_ = json.Unmarshal(rec.Body.Bytes(), &ev)
+
+	// Overlapping event on same venue must return 409 Conflict
+	confRec := doJSON(t, h, "POST", "/api/events", map[string]any{
+		"title": "Partita", "venue_id": venue.ID, "starts_at": "2026-12-14T18:30", "ends_at": "2026-12-14T20:00",
+	}, cookies)
+	if confRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 conflict on venue overlap, got %d", confRec.Code)
+	}
+
+	// Athlete with valid medical cert -> QR token -> Check-in scan (#14)
+	rec = doJSON(t, h, "POST", "/api/athletes", map[string]any{
+		"first_name": "Chiara", "last_name": "Gallo", "medical_expires_at": "2027-06-30",
+	}, cookies)
+	var ath api.Athlete
+	_ = json.Unmarshal(rec.Body.Bytes(), &ath)
+
+	rec = doJSON(t, h, "GET", "/api/athletes/"+ath.ID+"/qr", nil, cookies)
+	var qr struct{ QRToken string `json:"qr_token"` }
+	_ = json.Unmarshal(rec.Body.Bytes(), &qr)
+	if !strings.HasPrefix(qr.QRToken, "miaasd:v1:") {
+		t.Fatalf("unexpected qr token: %q", qr.QRToken)
+	}
+
+	rec = doJSON(t, h, "POST", "/api/checkin/scan", map[string]string{"token": qr.QRToken, "event_id": ev.ID}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("qr scan = %d: %s", rec.Code, rec.Body.String())
+	}
+	var scanRes struct {
+		Status             string `json:"status"`
+		AttendanceRecorded bool   `json:"attendance_recorded"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &scanRes)
+	if scanRes.Status != "green" || !scanRes.AttendanceRecorded {
+		t.Fatalf("expected green + attendance_recorded=true, got %+v", scanRes)
+	}
+
+	// Attendance analytics for 2026-12 must report 1 present, 1.5 hours, 100%
+	rec = doJSON(t, h, "GET", "/api/attendance/analytics?month=2026-12", nil, cookies)
+	var rows []api.AttendanceAnalyticsRow
+	_ = json.Unmarshal(rec.Body.Bytes(), &rows)
+	if len(rows) != 1 || rows[0].Present != 1 || rows[0].TotalHours != 1.5 {
+		t.Fatalf("unexpected analytics: %+v", rows)
+	}
+}

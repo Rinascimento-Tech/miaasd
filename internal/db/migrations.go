@@ -391,6 +391,17 @@ CREATE TABLE IF NOT EXISTS membership_cards (
 	created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS venues (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	space_name TEXT NOT NULL DEFAULT '',
+	address TEXT NOT NULL DEFAULT '',
+	capacity INTEGER NOT NULL DEFAULT 0,
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -457,6 +468,11 @@ var columnMigrations = []columnMigration{
 	{"athletes", "custom_fields_json", "TEXT NOT NULL DEFAULT '{}'"},
 	{"athletes", "sports_notes", "TEXT NOT NULL DEFAULT ''"},
 	{"athletes", "sports_evaluations", "TEXT NOT NULL DEFAULT ''"},
+
+	// Issues #13 & #14: venues, recurring events & QR signing secret
+	{"events", "venue_id", "TEXT NOT NULL DEFAULT ''"},
+	{"events", "recurrence_id", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "qr_secret", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(conn *sql.DB) error {
