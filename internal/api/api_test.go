@@ -655,3 +655,107 @@ func TestAdvancedEnrollmentConsentsApprovalAndRenewal(t *testing.T) {
 		t.Fatalf("expected 1 renewed athlete with updated email, got %+v", athletes)
 	}
 }
+
+func TestFinanceInstallmentsAccounting730AndReports(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+
+	srv := api.NewServer(conn, ":memory:", nil)
+	h := srv.Routes(nil)
+
+	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
+		"club_name": "ASD Finanza", "season_name": "2026/27", "admin_name": "Admin", "email": "admin@fin.it", "password": "password123",
+	}, nil)
+	cookies := rec.Result().Cookies()
+
+	// Receipt numbering settings (#11)
+	rec = doJSON(t, h, "PUT", "/api/finance/receipt-settings", map[string]any{
+		"receipt_prefix": "RIC-", "receipt_start_number": 50, "receipt_yearly_reset": true,
+	}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("receipt settings = %d", rec.Code)
+	}
+
+	// Wallets (#10)
+	rec = doJSON(t, h, "POST", "/api/wallets", map[string]any{"name": "Banca", "kind": "bank", "initial_balance_cents": 100000}, cookies)
+	var bank api.Wallet
+	_ = json.Unmarshal(rec.Body.Bytes(), &bank)
+	rec = doJSON(t, h, "POST", "/api/wallets", map[string]any{"name": "Cassa", "kind": "cash"}, cookies)
+	var cash api.Wallet
+	_ = json.Unmarshal(rec.Body.Bytes(), &cash)
+
+	// Group + Athlete + Fee Template with 2 installments + Discount (#9)
+	rec = doJSON(t, h, "POST", "/api/groups", map[string]string{"name": "U14"}, cookies)
+	var grp api.Group
+	_ = json.Unmarshal(rec.Body.Bytes(), &grp)
+	rec = doJSON(t, h, "POST", "/api/athletes", map[string]any{"first_name": "Leo", "last_name": "Rossi", "group_ids": []string{grp.ID}}, cookies)
+	var ath api.Athlete
+	_ = json.Unmarshal(rec.Body.Bytes(), &ath)
+	rec = doJSON(t, h, "POST", "/api/discounts", map[string]any{"name": "Fratelli", "kind": "percent", "value": 10}, cookies)
+	var disc api.Discount
+	_ = json.Unmarshal(rec.Body.Bytes(), &disc)
+
+	rec = doJSON(t, h, "POST", "/api/fee-templates", map[string]any{
+		"name": "Quota U14", "group_id": grp.ID,
+		"installments": []map[string]any{
+			{"label": "Rata 1", "amount_cents": 10000, "due_date": "2026-09-15"},
+			{"label": "Rata 2", "amount_cents": 10000, "due_date": "2027-01-15"},
+		},
+	}, cookies)
+	var tpl api.FeeTemplate
+	_ = json.Unmarshal(rec.Body.Bytes(), &tpl)
+
+	rec = doJSON(t, h, "POST", "/api/fee-templates/"+tpl.ID+"/assign", map[string]string{"group_id": grp.ID, "discount_id": disc.ID}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("assign tpl = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Pay first order (90 EUR after 10% discount) -> receipt RIC-2026/0050
+	rec = doJSON(t, h, "GET", "/api/orders", nil, cookies)
+	var orders []api.Order
+	_ = json.Unmarshal(rec.Body.Bytes(), &orders)
+	if len(orders) != 2 || orders[0].AmountCents != 9000 {
+		t.Fatalf("expected 2 discounted orders of 9000 cents, got %+v", orders)
+	}
+	rec = doJSON(t, h, "POST", "/api/orders/"+orders[0].ID+"/payments", map[string]any{
+		"amount_cents": 9000, "method": "bonifico", "paid_at": "2026-10-05", "wallet_id": bank.ID,
+	}, cookies)
+	var tx api.Transaction
+	_ = json.Unmarshal(rec.Body.Bytes(), &tx)
+	if tx.ReceiptNumber != "RIC-2026/0050" {
+		t.Fatalf("expected RIC-2026/0050, got %s", tx.ReceiptNumber)
+	}
+
+	// Expense with 22% VAT + Transfer from Bank to Cash
+	rec = doJSON(t, h, "POST", "/api/ledger", map[string]any{
+		"wallet_id": bank.ID, "entry_type": "expense", "category": "B.01", "description": "Affitto palestra",
+		"amount_cents": 12200, "vat_rate": 22, "entry_date": "2026-10-10", "issue_receipt": true,
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expense = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, "POST", "/api/ledger", map[string]any{
+		"wallet_id": bank.ID, "transfer_wallet_id": cash.ID, "entry_type": "transfer",
+		"description": "Prelievo cassa", "amount_cents": 5000, "entry_date": "2026-10-11",
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("transfer = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify 730 certificate & all 4 fiscal reports
+	rec = doJSON(t, h, "GET", "/api/finance/730/"+ath.ID+"?year=2026", nil, cookies)
+	var cert api.Tax730Certificate
+	_ = json.Unmarshal(rec.Body.Bytes(), &cert)
+	if cert.TotalCents != 9000 || len(cert.Payments) != 1 {
+		t.Fatalf("unexpected 730 cert: %+v", cert)
+	}
+	for _, rtype := range []string{"prima_nota", "estratto_conto", "rendiconto", "iva"} {
+		r := doJSON(t, h, "GET", "/api/finance/reports?type="+rtype+"&year=2026&wallet_id="+bank.ID, nil, cookies)
+		if r.Code != http.StatusOK {
+			t.Fatalf("report %s = %d", rtype, r.Code)
+		}
+	}
+}

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 )
@@ -107,11 +106,13 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		AthleteID   string `json:"athlete_id"`
-		Title       string `json:"title"`
-		AmountCents int64  `json:"amount_cents"`
-		DueDate     string `json:"due_date"`
-		Notes       string `json:"notes"`
+		AthleteID     string `json:"athlete_id"`
+		Title         string `json:"title"`
+		AmountCents   int64  `json:"amount_cents"`
+		DueDate       string `json:"due_date"`
+		DiscountID    string `json:"discount_id"`
+		Deductible730 *bool  `json:"deductible_730"`
+		Notes         string `json:"notes"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -129,11 +130,36 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var discCents int64
+	if cleanStr(req.DiscountID) != "" {
+		var dk string
+		var dv int64
+		if err := s.DB.QueryRow(`SELECT kind, value FROM discounts WHERE id = ? AND org_id = ?`, req.DiscountID, p.OrgID).Scan(&dk, &dv); err == nil {
+			if dk == "percent" {
+				discCents = (req.AmountCents * dv) / 100
+			} else {
+				discCents = dv
+			}
+			if discCents > req.AmountCents {
+				discCents = req.AmountCents
+			}
+		}
+	}
+	finalAmt := req.AmountCents - discCents
+	if finalAmt <= 0 {
+		writeError(w, http.StatusBadRequest, "L'importo netto dopo lo sconto deve essere > 0")
+		return
+	}
+	ded := 1
+	if req.Deductible730 != nil && !*req.Deductible730 {
+		ded = 0
+	}
+
 	id := newID()
 	_, err = s.DB.Exec(`
-		INSERT INTO orders (id, org_id, season_id, athlete_id, title, amount_cents, due_date, notes, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, p.OrgID, seasonID, req.AthleteID, req.Title, req.AmountCents, cleanStr(req.DueDate), cleanStr(req.Notes), nowISO())
+		INSERT INTO orders (id, org_id, season_id, athlete_id, title, amount_cents, due_date, discount_id, discount_cents, deductible_730, notes, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, p.OrgID, seasonID, req.AthleteID, req.Title, finalAmt, cleanStr(req.DueDate), cleanStr(req.DiscountID), discCents, ded, cleanStr(req.Notes), nowISO())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore creazione quota")
 		return
@@ -160,10 +186,12 @@ func (s *Server) handleRecordPayment(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	orderID := r.PathValue("id")
 	var req struct {
-		AmountCents int64  `json:"amount_cents"`
-		Method      string `json:"method"`
-		PaidAt      string `json:"paid_at"`
-		Notes       string `json:"notes"`
+		AmountCents   int64  `json:"amount_cents"`
+		Method        string `json:"method"`
+		PaidAt        string `json:"paid_at"`
+		WalletID      string `json:"wallet_id"`
+		Deductible730 *bool  `json:"deductible_730"`
+		Notes         string `json:"notes"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -180,32 +208,51 @@ func (s *Server) handleRecordPayment(w http.ResponseWriter, r *http.Request) {
 		req.PaidAt = time.Now().Format("2006-01-02")
 	}
 
-	var exists int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM orders WHERE id = ? AND org_id = ?`, orderID, p.OrgID).Scan(&exists); err != nil || exists == 0 {
+	var orderTitle, athleteName string
+	var orderDed int
+	if err := s.DB.QueryRow(`
+		SELECT o.title, a.first_name || ' ' || a.last_name, o.deductible_730
+		FROM orders o JOIN athletes a ON a.id = o.athlete_id
+		WHERE o.id = ? AND o.org_id = ?
+	`, orderID, p.OrgID).Scan(&orderTitle, &athleteName, &orderDed); err != nil {
 		writeError(w, http.StatusNotFound, "Quota non trovata")
 		return
 	}
 
-	// Sequential receipt number per organization per calendar year
-	year := req.PaidAt
-	if len(year) >= 4 {
-		year = year[:4]
-	} else {
-		year = time.Now().Format("2006")
+	ded := orderDed
+	if req.Deductible730 != nil {
+		if *req.Deductible730 {
+			ded = 1
+		} else {
+			ded = 0
+		}
 	}
-	var seq int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM transactions WHERE org_id = ? AND receipt_number LIKE ?`, p.OrgID, year+"/%").Scan(&seq)
-	receiptNum := fmt.Sprintf("%s/%04d", year, seq+1)
+
+	receiptNum := s.nextReceiptNumber(p.OrgID, req.PaidAt)
 
 	id := newID()
+	now := nowISO()
 	_, err := s.DB.Exec(`
-		INSERT INTO transactions (id, org_id, order_id, amount_cents, method, paid_at, receipt_number, notes, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, p.OrgID, orderID, req.AmountCents, req.Method, req.PaidAt, receiptNum, cleanStr(req.Notes), nowISO())
+		INSERT INTO transactions (id, org_id, order_id, amount_cents, method, paid_at, receipt_number, wallet_id, deductible_730, notes, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, p.OrgID, orderID, req.AmountCents, req.Method, req.PaidAt, receiptNum, cleanStr(req.WalletID), ded, cleanStr(req.Notes), now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore registrazione pagamento")
 		return
 	}
+
+	// Mirror payment into ledger_entries for Prima Nota / Estratto Conto / Rendiconto
+	walletID := cleanStr(req.WalletID)
+	if walletID == "" {
+		_ = s.DB.QueryRow(`SELECT id FROM wallets WHERE org_id = ? ORDER BY created_at ASC LIMIT 1`, p.OrgID).Scan(&walletID)
+	}
+	_, _ = s.DB.Exec(`
+		INSERT INTO ledger_entries (
+			id, org_id, wallet_id, transfer_wallet_id, partner_id, transaction_id,
+			entry_type, category, description, amount_cents, vat_rate, vat_cents,
+			entry_date, method, receipt_number, deductible_730, notes, created_at
+		) VALUES (?, ?, ?, '', '', ?, 'income', 'A.01', ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+	`, newID(), p.OrgID, walletID, id, orderTitle+" — "+athleteName, req.AmountCents, req.PaidAt, req.Method, receiptNum, ded, cleanStr(req.Notes), now)
 
 	writeJSON(w, http.StatusCreated, Transaction{
 		ID:            id,

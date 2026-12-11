@@ -234,6 +234,95 @@ CREATE TABLE IF NOT EXISTS consent_logs (
 	ip_address TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS fee_templates (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	season_id TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+	group_id TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL,
+	total_cents INTEGER NOT NULL DEFAULT 0,
+	installments_json TEXT NOT NULL DEFAULT '[]',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS packages (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'entries',
+	duration_days INTEGER NOT NULL DEFAULT 0,
+	total_entries INTEGER NOT NULL DEFAULT 0,
+	price_cents INTEGER NOT NULL DEFAULT 0,
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS athlete_packages (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	athlete_id TEXT NOT NULL REFERENCES athletes(id) ON DELETE CASCADE,
+	package_id TEXT NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+	remaining_entries INTEGER NOT NULL DEFAULT 0,
+	starts_at TEXT NOT NULL DEFAULT '',
+	expires_at TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'active',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS discounts (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'fixed',
+	value INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS wallets (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'bank',
+	initial_balance_cents INTEGER NOT NULL DEFAULT 0,
+	iban TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS partners (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'supplier',
+	tax_code TEXT NOT NULL DEFAULT '',
+	vat_number TEXT NOT NULL DEFAULT '',
+	email TEXT NOT NULL DEFAULT '',
+	phone TEXT NOT NULL DEFAULT '',
+	iban TEXT NOT NULL DEFAULT '',
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ledger_entries (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	wallet_id TEXT NOT NULL DEFAULT '',
+	transfer_wallet_id TEXT NOT NULL DEFAULT '',
+	partner_id TEXT NOT NULL DEFAULT '',
+	transaction_id TEXT NOT NULL DEFAULT '',
+	entry_type TEXT NOT NULL DEFAULT 'income',
+	category TEXT NOT NULL DEFAULT 'A.01',
+	description TEXT NOT NULL,
+	amount_cents INTEGER NOT NULL DEFAULT 0,
+	vat_rate INTEGER NOT NULL DEFAULT 0,
+	vat_cents INTEGER NOT NULL DEFAULT 0,
+	entry_date TEXT NOT NULL,
+	method TEXT NOT NULL DEFAULT 'bonifico',
+	receipt_number TEXT NOT NULL DEFAULT '',
+	deductible_730 INTEGER NOT NULL DEFAULT 0,
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -246,6 +335,7 @@ CREATE INDEX IF NOT EXISTS idx_staff_org ON staff_members(org_id, category);
 CREATE INDEX IF NOT EXISTS idx_invites_org ON user_invites(org_id);
 CREATE INDEX IF NOT EXISTS idx_enroll_sub_org ON enrollment_submissions(org_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_consent_logs_athlete ON consent_logs(athlete_id);
+CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(org_id, entry_date);
 `
 
 type columnMigration struct {
@@ -281,6 +371,16 @@ var columnMigrations = []columnMigration{
 	{"enrollment_forms", "fields_config", "TEXT NOT NULL DEFAULT '{}'"},
 	{"enrollment_forms", "consents_config", "TEXT NOT NULL DEFAULT '[]'"},
 	{"enrollment_forms", "require_signature", "INTEGER NOT NULL DEFAULT 0"},
+
+	// Issues #9, #10, #11: receipt numbering, discounts, wallets, 730 flag
+	{"organizations", "receipt_prefix", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "receipt_start_number", "INTEGER NOT NULL DEFAULT 1"},
+	{"organizations", "receipt_yearly_reset", "INTEGER NOT NULL DEFAULT 1"},
+	{"orders", "discount_id", "TEXT NOT NULL DEFAULT ''"},
+	{"orders", "discount_cents", "INTEGER NOT NULL DEFAULT 0"},
+	{"orders", "deductible_730", "INTEGER NOT NULL DEFAULT 1"},
+	{"transactions", "wallet_id", "TEXT NOT NULL DEFAULT ''"},
+	{"transactions", "deductible_730", "INTEGER NOT NULL DEFAULT 1"},
 }
 
 func migrate(conn *sql.DB) error {
