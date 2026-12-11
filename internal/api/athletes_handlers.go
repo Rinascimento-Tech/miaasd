@@ -19,12 +19,15 @@ type Athlete struct {
 	GuardianTaxCode  string   `json:"guardian_tax_code"`
 	GuardianEmail    string   `json:"guardian_email"`
 	GuardianPhone    string   `json:"guardian_phone"`
-	Notes            string   `json:"notes"`
-	Status           string   `json:"status"`
-	MedicalExpiresAt string   `json:"medical_expires_at"`
-	MedicalType      string   `json:"medical_type"`
-	MedicalStatus    string   `json:"medical_status"`
-	GroupIDs         []string `json:"group_ids"`
+	Notes                string   `json:"notes"`
+	Status               string   `json:"status"`
+	MedicalCertID        string   `json:"medical_cert_id"`
+	MedicalExpiresAt     string   `json:"medical_expires_at"`
+	MedicalType          string   `json:"medical_type"`
+	MedicalStatus        string   `json:"medical_status"`
+	MedicalAttachmentID  string   `json:"medical_attachment_id"`
+	MedicalAttachmentURL string   `json:"medical_attachment_url"`
+	GroupIDs             []string `json:"group_ids"`
 }
 
 func (s *Server) handleListAthletes(w http.ResponseWriter, r *http.Request) {
@@ -35,8 +38,10 @@ func (s *Server) handleListAthletes(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.Query(`
 		SELECT a.id, a.first_name, a.last_name, a.tax_code, a.birth_date, a.email, a.phone, a.address,
 		       a.guardian_name, a.guardian_tax_code, a.guardian_email, a.guardian_phone, a.notes, a.status,
-		       COALESCE((SELECT m.expires_at FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC LIMIT 1), ''),
-		       COALESCE((SELECT m.cert_type FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC LIMIT 1), '')
+		       COALESCE((SELECT m.id FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC, m.created_at DESC LIMIT 1), ''),
+		       COALESCE((SELECT m.expires_at FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC, m.created_at DESC LIMIT 1), ''),
+		       COALESCE((SELECT m.cert_type FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC, m.created_at DESC LIMIT 1), ''),
+		       COALESCE((SELECT m.attachment_id FROM medical_certificates m WHERE m.athlete_id = a.id ORDER BY m.expires_at DESC, m.created_at DESC LIMIT 1), '')
 		FROM athletes a
 		WHERE a.org_id = ? AND a.status = 'active'
 		ORDER BY a.last_name ASC, a.first_name ASC
@@ -52,7 +57,7 @@ func (s *Server) handleListAthletes(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(
 			&a.ID, &a.FirstName, &a.LastName, &a.TaxCode, &a.BirthDate, &a.Email, &a.Phone, &a.Address,
 			&a.GuardianName, &a.GuardianTaxCode, &a.GuardianEmail, &a.GuardianPhone, &a.Notes, &a.Status,
-			&a.MedicalExpiresAt, &a.MedicalType,
+			&a.MedicalCertID, &a.MedicalExpiresAt, &a.MedicalType, &a.MedicalAttachmentID,
 		); err != nil {
 			continue
 		}
@@ -63,6 +68,7 @@ func (s *Server) handleListAthletes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.MedicalStatus = computeMedicalStatus(a.MedicalExpiresAt, now)
+		a.MedicalAttachmentURL = attachmentURL(a.MedicalAttachmentID)
 		a.GroupIDs = []string{}
 		out = append(out, a)
 	}

@@ -20,18 +20,51 @@ export interface MeResponse {
   active_season: { id: string; name: string }
 }
 
+export interface Affiliation {
+  entity: string
+  code: string
+}
+
+export interface Attachment {
+  id: string
+  entity_type: string
+  entity_id: string
+  filename: string
+  content_type: string
+  size_bytes: number
+  label: string
+  url: string
+  created_at: string
+}
+
 export interface Club {
   id: string
   name: string
+  legal_form: string
+  foundation_year: number
   tax_code: string
   vat_number: string
   email: string
+  pec: string
   phone: string
   address: string
   city: string
+  accounting_regime: string
+  fiscal_regime: string
+  ateco_code: string
+  sdi_code: string
   president_name: string
-  federation: string
+  president_tax_code: string
+  bank_name: string
   iban: string
+  federation: string
+  sports: string[]
+  affiliations: Affiliation[]
+  brand_color: string
+  logo_attachment_id: string
+  signature_attachment_id: string
+  logo_url: string
+  signature_url: string
   notes: string
 }
 
@@ -50,9 +83,12 @@ export interface Athlete {
   guardian_phone: string
   notes: string
   status: string
+  medical_cert_id: string
   medical_expires_at: string
   medical_type: string
   medical_status: 'valid' | 'expiring' | 'expired' | 'missing'
+  medical_attachment_id: string
+  medical_attachment_url: string
   group_ids: string[]
 }
 
@@ -171,6 +207,30 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     throw new Error(data?.error || `Errore HTTP ${res.status}`)
   }
   return data as T
+}
+
+export async function uploadAttachment(
+  file: File,
+  entityType: 'club_logo' | 'club_signature' | 'medical_certificate' | 'athlete_document',
+  entityId: string,
+  label = ''
+): Promise<Attachment> {
+  const fd = new FormData()
+  fd.append('file', file)
+  fd.append('entity_type', entityType)
+  fd.append('entity_id', entityId)
+  if (label) fd.append('label', label)
+  const res = await fetch('/api/attachments', {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: fd,
+  })
+  const text = await res.text()
+  const data = text ? JSON.parse(text) : null
+  if (!res.ok) {
+    throw new Error(data?.error || `Errore upload HTTP ${res.status}`)
+  }
+  return data as Attachment
 }
 
 export function formatEuro(cents: number): string {

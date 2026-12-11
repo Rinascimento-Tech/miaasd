@@ -1,12 +1,17 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { Download, Plus, CheckCircle2 } from 'lucide-react'
-import { apiFetch, type Club, type Season } from '../lib/api'
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
+import { Download, Plus, CheckCircle2, Upload, Trash2, X } from 'lucide-react'
+import { apiFetch, uploadAttachment, type Club, type Season } from '../lib/api'
 
 export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => void }) {
   const [club, setClub] = useState<Club | null>(null)
   const [seasons, setSeasons] = useState<Season[]>([])
   const [newSeason, setNewSeason] = useState('')
+  const [newSport, setNewSport] = useState('')
+  const [newAffEntity, setNewAffEntity] = useState('')
+  const [newAffCode, setNewAffCode] = useState('')
   const [saved, setSaved] = useState(false)
+  const [uploadError, setUploadError] = useState('')
+  const [uploading, setUploading] = useState<'logo' | 'signature' | null>(null)
 
   function load() {
     apiFetch<Club>('/api/club').then(setClub).catch(() => {})
@@ -18,10 +23,65 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
   async function saveClub(e: FormEvent) {
     e.preventDefault()
     if (!club) return
-    await apiFetch('/api/club', { method: 'PUT', body: JSON.stringify(club) })
+    const updated = await apiFetch<Club>('/api/club', { method: 'PUT', body: JSON.stringify(club) })
+    setClub(updated)
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)
     onSeasonChanged()
+  }
+
+  async function handleAssetUpload(kind: 'logo' | 'signature', e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !club) return
+    setUploadError('')
+    setUploading(kind)
+    try {
+      const att = await uploadAttachment(file, kind === 'logo' ? 'club_logo' : 'club_signature', club.id)
+      setClub((prev) =>
+        prev
+          ? kind === 'logo'
+            ? { ...prev, logo_attachment_id: att.id, logo_url: att.url }
+            : { ...prev, signature_attachment_id: att.id, signature_url: att.url }
+          : prev
+      )
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Errore caricamento file')
+    } finally {
+      setUploading(null)
+    }
+  }
+
+  async function removeAsset(kind: 'logo' | 'signature', attachmentId: string) {
+    if (!attachmentId) return
+    await apiFetch(`/api/attachments/${attachmentId}`, { method: 'DELETE' })
+    setClub((prev) =>
+      prev
+        ? kind === 'logo'
+          ? { ...prev, logo_attachment_id: '', logo_url: '' }
+          : { ...prev, signature_attachment_id: '', signature_url: '' }
+        : prev
+    )
+  }
+
+  function addSport() {
+    if (!club) return
+    const s = newSport.trim()
+    if (!s || club.sports.includes(s)) return
+    setClub({ ...club, sports: [...club.sports, s] })
+    setNewSport('')
+  }
+
+  function addAffiliation() {
+    if (!club) return
+    const entity = newAffEntity.trim()
+    if (!entity) return
+    setClub({
+      ...club,
+      affiliations: [...club.affiliations, { entity, code: newAffCode.trim() }],
+    })
+    setNewAffEntity('')
+    setNewAffCode('')
   }
 
   async function addSeason(e: FormEvent) {
@@ -45,102 +105,408 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold text-slate-900">Società & Backup</h2>
-          <p className="text-sm text-slate-500">Dati fiscali per ricevute/730, stagioni e backup locale SQLite</p>
+          <p className="text-sm text-slate-500">
+            Profilo fiscale ASD/SSD, logo, firma presidente, stagioni e backup completo
+          </p>
         </div>
-        <a
-          href="/api/club/backup"
-          className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
-        >
-          <Download className="w-4 h-4" />
-          Scarica backup DB (.db)
-        </a>
+        <div className="flex items-center gap-2">
+          <a
+            href="/api/club/backup"
+            className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
+          >
+            <Download className="w-4 h-4" />
+            Scarica backup completo (.zip)
+          </a>
+          <a
+            href="/api/club/backup?format=db"
+            className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-xs font-medium"
+            title="Solo database SQLite senza allegati"
+          >
+            Solo .db
+          </a>
+        </div>
       </div>
 
-      <form onSubmit={saveClub} className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
-        <h3 className="font-semibold text-slate-900">Dati della società</h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {/* Identity & Branding */}
+      <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+        <div className="flex items-center justify-between">
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Denominazione *</label>
-            <input
-              required
-              value={club.name}
-              onChange={(e) => setClub({ ...club, name: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
+            <h3 className="font-semibold text-slate-900">Logo, firma presidente e colore</h3>
+            <p className="text-xs text-slate-500">
+              Vengono inclusi automaticamente nelle ricevute e nei documenti stampabili
+            </p>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Presidente / Legale Rapp.</label>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-medium text-slate-600">Colore brand</label>
             <input
-              value={club.president_name}
-              onChange={(e) => setClub({ ...club, president_name: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              type="color"
+              value={club.brand_color || '#059669'}
+              onChange={(e) => setClub({ ...club, brand_color: e.target.value })}
+              className="h-8 w-10 rounded border border-slate-300 cursor-pointer"
             />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Codice Fiscale</label>
-            <input
-              value={club.tax_code}
-              onChange={(e) => setClub({ ...club, tax_code: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Partita IVA (opzionale)</label>
-            <input
-              value={club.vat_number}
-              onChange={(e) => setClub({ ...club, vat_number: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Indirizzo</label>
-            <input
-              value={club.address}
-              onChange={(e) => setClub({ ...club, address: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Città</label>
-            <input
-              value={club.city}
-              onChange={(e) => setClub({ ...club, city: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Email</label>
-            <input
-              value={club.email}
-              onChange={(e) => setClub({ ...club, email: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Telefono</label>
-            <input
-              value={club.phone}
-              onChange={(e) => setClub({ ...club, phone: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Federazione / Ente (CSI, UISP, CONI...)</label>
-            <input
-              value={club.federation}
-              onChange={(e) => setClub({ ...club, federation: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">IBAN</label>
-            <input
-              value={club.iban}
-              onChange={(e) => setClub({ ...club, iban: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
-            />
+            <span className="text-xs font-mono text-slate-500">{club.brand_color || '#059669'}</span>
           </div>
         </div>
+
+        {uploadError && (
+          <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{uploadError}</div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Club Logo */}
+          <div className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+            <div className="text-xs font-semibold text-slate-600 uppercase">Logo società</div>
+            <div className="h-24 rounded-lg bg-slate-50 border border-dashed border-slate-200 flex items-center justify-center overflow-hidden p-2">
+              {club.logo_url ? (
+                <img src={club.logo_url} alt="Logo società" className="max-h-full max-w-full object-contain" />
+              ) : (
+                <span className="text-xs text-slate-400">Nessun logo caricato</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                {uploading === 'logo' ? 'Caricamento...' : 'Carica logo'}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={(e) => handleAssetUpload('logo', e)}
+                  className="hidden"
+                />
+              </label>
+              {club.logo_attachment_id && (
+                <button
+                  type="button"
+                  onClick={() => removeAsset('logo', club.logo_attachment_id)}
+                  className="inline-flex items-center gap-1 text-xs text-red-600 hover:text-red-700 px-2 py-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Rimuovi
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* President Signature / Stamp */}
+          <div className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+            <div className="text-xs font-semibold text-slate-600 uppercase">Firma / Timbro Presidente</div>
+            <div className="h-24 rounded-lg bg-slate-50 border border-dashed border-slate-200 flex items-center justify-center overflow-hidden p-2">
+              {club.signature_url ? (
+                <img
+                  src={club.signature_url}
+                  alt="Firma presidente"
+                  className="max-h-full max-w-full object-contain"
+                />
+              ) : (
+                <span className="text-xs text-slate-400">Nessuna firma caricata</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                {uploading === 'signature' ? 'Caricamento...' : 'Carica firma'}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={(e) => handleAssetUpload('signature', e)}
+                  className="hidden"
+                />
+              </label>
+              {club.signature_attachment_id && (
+                <button
+                  type="button"
+                  onClick={() => removeAsset('signature', club.signature_attachment_id)}
+                  className="inline-flex items-center gap-1 text-xs text-red-600 hover:text-red-700 px-2 py-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Rimuovi
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Fiscal Profile Form */}
+      <form onSubmit={saveClub} className="bg-white rounded-xl border border-slate-200 p-6 space-y-6">
+        <div className="space-y-4">
+          <h3 className="font-semibold text-slate-900">Dati anagrafici e fiscali</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-600 mb-1">Denominazione *</label>
+              <input
+                required
+                value={club.name}
+                onChange={(e) => setClub({ ...club, name: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Forma giuridica</label>
+              <select
+                value={club.legal_form || 'ASD'}
+                onChange={(e) => setClub({ ...club, legal_form: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="ASD">ASD — Associazione Sportiva Dilettantistica</option>
+                <option value="SSD">SSD — Società Sportiva Dilettantistica a r.l.</option>
+                <option value="APS">APS — Associazione di Promozione Sociale</option>
+                <option value="ETS">ETS — Ente del Terzo Settore</option>
+                <option value="Altro">Altro</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Anno di fondazione</label>
+              <input
+                type="number"
+                min={1850}
+                max={2100}
+                placeholder="es. 2012"
+                value={club.foundation_year || ''}
+                onChange={(e) => setClub({ ...club, foundation_year: parseInt(e.target.value, 10) || 0 })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Codice Fiscale</label>
+              <input
+                value={club.tax_code}
+                onChange={(e) => setClub({ ...club, tax_code: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Partita IVA (opzionale)</label>
+              <input
+                value={club.vat_number}
+                onChange={(e) => setClub({ ...club, vat_number: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Regime fiscale</label>
+              <select
+                value={club.fiscal_regime}
+                onChange={(e) => setClub({ ...club, fiscal_regime: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="">Non specificato</option>
+                <option value="l398_1991">Legge 398/1991 (forfettario ASD/SSD)</option>
+                <option value="istituzionale">Solo attività istituzionale (no P.IVA)</option>
+                <option value="ordinario">Regime ordinario</option>
+                <option value="ets_forfettario">Regime forfettario ETS</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Regime contabile</label>
+              <select
+                value={club.accounting_regime}
+                onChange={(e) => setClub({ ...club, accounting_regime: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="">Non specificato</option>
+                <option value="cassa">Rendiconto per cassa</option>
+                <option value="competenza">Bilancio per competenza (partita doppia)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Codice ATECO</label>
+              <input
+                placeholder="es. 93.12.00"
+                value={club.ateco_code}
+                onChange={(e) => setClub({ ...club, ateco_code: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Codice destinatario SDI</label>
+              <input
+                maxLength={7}
+                placeholder="es. 0000000"
+                value={club.sdi_code}
+                onChange={(e) => setClub({ ...club, sdi_code: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Indirizzo sede legale</label>
+              <input
+                value={club.address}
+                onChange={(e) => setClub({ ...club, address: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Città (CAP / Prov.)</label>
+              <input
+                value={club.city}
+                onChange={(e) => setClub({ ...club, city: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Email</label>
+              <input
+                type="email"
+                value={club.email}
+                onChange={(e) => setClub({ ...club, email: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">PEC</label>
+              <input
+                type="email"
+                placeholder="es. asd@pec.it"
+                value={club.pec}
+                onChange={(e) => setClub({ ...club, pec: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Telefono</label>
+              <input
+                value={club.phone}
+                onChange={(e) => setClub({ ...club, phone: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100 space-y-4">
+          <h3 className="font-semibold text-slate-900">Legale rappresentante e conto bancario</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Presidente / Legale Rapp.</label>
+              <input
+                value={club.president_name}
+                onChange={(e) => setClub({ ...club, president_name: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">C.F. Legale Rappresentante</label>
+              <input
+                value={club.president_tax_code}
+                onChange={(e) => setClub({ ...club, president_tax_code: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">Istituto bancario</label>
+              <input
+                placeholder="es. Banca Etica / Intesa Sanpaolo"
+                value={club.bank_name}
+                onChange={(e) => setClub({ ...club, bank_name: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 mb-1">IBAN</label>
+              <input
+                value={club.iban}
+                onChange={(e) => setClub({ ...club, iban: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100 space-y-4">
+          <h3 className="font-semibold text-slate-900">Discipline sportive e affiliazioni (FSN / EPS)</h3>
+          {/* Sports */}
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Sport praticati</label>
+            <div className="flex flex-wrap gap-1.5 mb-2">
+              {club.sports.map((sp) => (
+                <span
+                  key={sp}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-medium"
+                >
+                  {sp}
+                  <button
+                    type="button"
+                    onClick={() => setClub({ ...club, sports: club.sports.filter((x) => x !== sp) })}
+                    className="hover:text-red-600"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <div className="flex gap-2 max-w-md">
+              <input
+                value={newSport}
+                onChange={(e) => setNewSport(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addSport()
+                  }
+                }}
+                placeholder="es. Pallavolo, Judo, Calcio..."
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+              <button
+                type="button"
+                onClick={addSport}
+                className="inline-flex items-center gap-1 border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-lg text-xs font-medium"
+              >
+                <Plus className="w-3.5 h-3.5" /> Aggiungi
+              </button>
+            </div>
+          </div>
+
+          {/* Affiliations */}
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Affiliazioni Federazioni / Enti di Promozione (CSI, UISP, FIPAV, CONI...)
+            </label>
+            <div className="space-y-1.5 mb-2">
+              {club.affiliations.map((af, idx) => (
+                <div
+                  key={`${af.entity}-${idx}`}
+                  className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs"
+                >
+                  <span>
+                    <strong className="text-slate-900">{af.entity}</strong>
+                    {af.code && <span className="text-slate-500"> · Codice: {af.code}</span>}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setClub({ ...club, affiliations: club.affiliations.filter((_, i) => i !== idx) })
+                    }
+                    className="text-slate-400 hover:text-red-600"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={newAffEntity}
+                onChange={(e) => setNewAffEntity(e.target.value)}
+                placeholder="Ente / Federazione (es. CSI)"
+                className="flex-1 min-w-[180px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+              <input
+                value={newAffCode}
+                onChange={(e) => setNewAffCode(e.target.value)}
+                placeholder="Codice affiliazione (opz.)"
+                className="w-48 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+              <button
+                type="button"
+                onClick={addAffiliation}
+                className="inline-flex items-center gap-1 border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-lg text-xs font-medium"
+              >
+                <Plus className="w-3.5 h-3.5" /> Aggiungi affiliazione
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="flex items-center gap-3 pt-2">
           <button className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium">
             Salva dati società

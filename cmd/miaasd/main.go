@@ -16,6 +16,7 @@ import (
 
 	"github.com/baldarn/miaasd/internal/api"
 	"github.com/baldarn/miaasd/internal/db"
+	"github.com/baldarn/miaasd/internal/storage"
 	"github.com/baldarn/miaasd/internal/web"
 )
 
@@ -63,7 +64,14 @@ func main() {
 	}
 	defer conn.Close()
 
-	srv := api.NewServer(conn, *dbPath)
+	defaultUploadsDir := filepath.Join(filepath.Dir(*dbPath), "uploads")
+	storeCfg := storage.ConfigFromEnv(defaultUploadsDir)
+	store, err := storage.New(storeCfg)
+	if err != nil {
+		log.Fatalf("storage init failed: %v", err)
+	}
+
+	srv := api.NewServer(conn, *dbPath, store)
 	httpServer := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Routes(web.Handler()),
@@ -75,7 +83,7 @@ func main() {
 		displayURL = "http://127.0.0.1" + *addr
 	}
 
-	log.Printf("MiaASD avviato su %s (database: %s)", displayURL, *dbPath)
+	log.Printf("MiaASD avviato su %s (database: %s, storage: %s)", displayURL, *dbPath, store.DriverName())
 	if *openFlag {
 		go func() {
 			time.Sleep(400 * time.Millisecond)

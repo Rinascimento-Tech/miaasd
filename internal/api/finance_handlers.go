@@ -242,25 +242,27 @@ func (s *Server) handleGetReceipt(w http.ResponseWriter, r *http.Request) {
 		SELECT t.id, t.receipt_number, t.amount_cents, t.method, t.paid_at,
 		       o.title, se.name,
 		       a.first_name || ' ' || a.last_name, a.tax_code, a.birth_date,
-		       a.guardian_name, a.guardian_tax_code,
-		       c.id, c.name, c.tax_code, c.vat_number, c.email, c.phone, c.address, c.city, c.president_name, c.federation, c.iban
+		       a.guardian_name, a.guardian_tax_code
 		FROM transactions t
 		JOIN orders o ON o.id = t.order_id
 		JOIN seasons se ON se.id = o.season_id
 		JOIN athletes a ON a.id = o.athlete_id
-		JOIN organizations c ON c.id = t.org_id
 		WHERE t.id = ? AND t.org_id = ?
 	`, txID, p.OrgID).Scan(
 		&res.ID, &res.ReceiptNumber, &res.AmountCents, &res.Method, &res.PaidAt,
 		&res.OrderTitle, &res.SeasonName,
 		&res.AthleteName, &res.AthleteTaxCode, &res.AthleteBirth,
 		&res.GuardianName, &res.GuardianTaxCode,
-		&res.Club.ID, &res.Club.Name, &res.Club.TaxCode, &res.Club.VatNumber, &res.Club.Email,
-		&res.Club.Phone, &res.Club.Address, &res.Club.City, &res.Club.PresidentName, &res.Club.Federation, &res.Club.IBAN,
 	)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Ricevuta non trovata")
 		return
 	}
+	club, err := s.loadClub(p.OrgID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore caricamento società")
+		return
+	}
+	res.Club = club
 	writeJSON(w, http.StatusOK, res)
 }

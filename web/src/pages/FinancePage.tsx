@@ -245,19 +245,41 @@ export function FinancePage() {
       {receipt && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-8 space-y-6 shadow-xl">
-            <div className="flex justify-between items-start border-b border-slate-200 pb-4">
-              <div>
-                <h3 className="text-xl font-bold text-slate-900">{receipt.club.name}</h3>
-                <p className="text-xs text-slate-600">
-                  {[receipt.club.address, receipt.club.city].filter(Boolean).join(', ')}
-                </p>
-                <p className="text-xs text-slate-600">
-                  {receipt.club.tax_code && `C.F. ${receipt.club.tax_code}`}{' '}
-                  {receipt.club.vat_number && `· P.IVA ${receipt.club.vat_number}`}
-                </p>
+            <div
+              className="flex justify-between items-start border-b-2 pb-4 gap-4"
+              style={{ borderColor: receipt.club.brand_color || '#059669' }}
+            >
+              <div className="flex items-start gap-3">
+                {receipt.club.logo_url && (
+                  <img
+                    src={receipt.club.logo_url}
+                    alt="Logo"
+                    className="h-14 w-14 object-contain shrink-0 rounded"
+                  />
+                )}
+                <div>
+                  <h3 className="text-xl font-bold text-slate-900">{receipt.club.name}</h3>
+                  <p className="text-xs text-slate-600">
+                    {[receipt.club.legal_form, receipt.club.address, receipt.club.city].filter(Boolean).join(' · ')}
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    {receipt.club.tax_code && `C.F. ${receipt.club.tax_code}`}{' '}
+                    {receipt.club.vat_number && `· P.IVA ${receipt.club.vat_number}`}
+                  </p>
+                  {(receipt.club.email || receipt.club.pec) && (
+                    <p className="text-xs text-slate-500">
+                      {[receipt.club.email, receipt.club.pec && `PEC: ${receipt.club.pec}`].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
+                </div>
               </div>
-              <div className="text-right">
-                <div className="text-sm font-bold text-slate-900">RICEVUTA N. {receipt.receipt_number}</div>
+              <div className="text-right shrink-0">
+                <div
+                  className="text-sm font-bold"
+                  style={{ color: receipt.club.brand_color || '#059669' }}
+                >
+                  RICEVUTA N. {receipt.receipt_number}
+                </div>
                 <div className="text-xs text-slate-500">Data: {formatDateIT(receipt.paid_at)}</div>
                 <div className="text-xs text-slate-500">Stagione {receipt.season_name}</div>
               </div>
@@ -283,10 +305,24 @@ export function FinancePage() {
               </p>
             </div>
 
-            <div className="flex justify-between items-end pt-6 border-t border-slate-100 text-xs text-slate-600">
-              <div>{receipt.club.federation && `Affiliata ${receipt.club.federation}`}</div>
+            <div className="flex justify-between items-end pt-6 border-t border-slate-100 text-xs text-slate-600 gap-4">
+              <div className="space-y-0.5">
+                {receipt.club.federation && <div>Affiliata {receipt.club.federation}</div>}
+                {receipt.club.iban && (
+                  <div className="text-slate-500">
+                    {receipt.club.bank_name && `${receipt.club.bank_name} · `}IBAN {receipt.club.iban}
+                  </div>
+                )}
+              </div>
               <div className="text-right">
                 <div>Il Presidente</div>
+                {receipt.club.signature_url && (
+                  <img
+                    src={receipt.club.signature_url}
+                    alt="Firma del Presidente"
+                    className="h-14 max-w-[180px] object-contain ml-auto my-1"
+                  />
+                )}
                 <div className="font-semibold text-slate-900 mt-1">{receipt.club.president_name || receipt.club.name}</div>
               </div>
             </div>

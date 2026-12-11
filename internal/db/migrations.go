@@ -157,6 +157,19 @@ CREATE TABLE IF NOT EXISTS attendances (
 	PRIMARY KEY (event_id, athlete_id)
 );
 
+CREATE TABLE IF NOT EXISTS attachments (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	entity_type TEXT NOT NULL,
+	entity_id TEXT NOT NULL,
+	filename TEXT NOT NULL,
+	content_type TEXT NOT NULL,
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	storage_key TEXT NOT NULL,
+	label TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -164,11 +177,67 @@ CREATE INDEX IF NOT EXISTS idx_medcerts_athlete ON medical_certificates(athlete_
 CREATE INDEX IF NOT EXISTS idx_orders_org_season ON orders(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_order ON transactions(order_id);
 CREATE INDEX IF NOT EXISTS idx_events_org_season ON events(org_id, season_id, starts_at);
+CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(org_id, entity_type, entity_id);
 `
+
+type columnMigration struct {
+	table string
+	col   string
+	def   string
+}
+
+var columnMigrations = []columnMigration{
+	// Issue #3: medical certificate attachment reference
+	{"medical_certificates", "attachment_id", "TEXT NOT NULL DEFAULT ''"},
+
+	// Issue #4: complete Italian ASD/SSD fiscal profile, logo, brand color & president signature
+	{"organizations", "legal_form", "TEXT NOT NULL DEFAULT 'ASD'"},
+	{"organizations", "foundation_year", "INTEGER NOT NULL DEFAULT 0"},
+	{"organizations", "pec", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "accounting_regime", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "fiscal_regime", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "ateco_code", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "sdi_code", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "president_tax_code", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "bank_name", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "sports", "TEXT NOT NULL DEFAULT '[]'"},
+	{"organizations", "affiliations", "TEXT NOT NULL DEFAULT '[]'"},
+	{"organizations", "brand_color", "TEXT NOT NULL DEFAULT '#059669'"},
+	{"organizations", "logo_attachment_id", "TEXT NOT NULL DEFAULT ''"},
+	{"organizations", "signature_attachment_id", "TEXT NOT NULL DEFAULT ''"},
+}
 
 func migrate(conn *sql.DB) error {
 	if _, err := conn.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
+	for _, m := range columnMigrations {
+		if err := addColumnIfNotExists(conn, m.table, m.col, m.def); err != nil {
+			return fmt.Errorf("migrate %s.%s: %w", m.table, m.col, err)
+		}
+	}
 	return nil
+}
+
+func addColumnIfNotExists(conn *sql.DB, table, col, def string) error {
+	rows, err := conn.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return err
+	}
+	exists := false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil && name == col {
+			exists = true
+		}
+	}
+	rows.Close()
+	if exists {
+		return nil
+	}
+	_, err = conn.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col, def))
+	return err
 }

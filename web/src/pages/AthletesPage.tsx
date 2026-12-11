@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Plus, Search, HeartPulse, Trash2, X } from 'lucide-react'
-import { apiFetch, formatDateIT, type Athlete, type Group } from '../lib/api'
+import { Plus, Search, HeartPulse, Trash2, X, Paperclip, FileText, ExternalLink, Upload } from 'lucide-react'
+import { apiFetch, formatDateIT, uploadAttachment, type Athlete, type Attachment, type Group } from '../lib/api'
 
 const badgeMap = {
   valid: 'bg-emerald-100 text-emerald-700',
@@ -17,6 +17,15 @@ export function AthletesPage() {
   const [medTarget, setMedTarget] = useState<Athlete | null>(null)
   const [medDate, setMedDate] = useState('')
   const [medType, setMedType] = useState('non_agonistico')
+  const [medFile, setMedFile] = useState<File | null>(null)
+  const [medError, setMedError] = useState('')
+
+  const [docsTarget, setDocsTarget] = useState<Athlete | null>(null)
+  const [docsList, setDocsList] = useState<Attachment[]>([])
+  const [docLabel, setDocLabel] = useState('')
+  const [docFile, setDocFile] = useState<File | null>(null)
+  const [docInputKey, setDocInputKey] = useState(0)
+  const [docError, setDocError] = useState('')
 
   const [form, setForm] = useState({
     first_name: '',
@@ -64,13 +73,58 @@ export function AthletesPage() {
   async function saveMedical(e: FormEvent) {
     e.preventDefault()
     if (!medTarget) return
-    await apiFetch(`/api/athletes/${medTarget.id}/medical`, {
-      method: 'POST',
-      body: JSON.stringify({ cert_type: medType, expires_at: medDate }),
-    })
-    setMedTarget(null)
-    setMedDate('')
-    load()
+    setMedError('')
+    try {
+      const created = await apiFetch<{ id: string }>(`/api/athletes/${medTarget.id}/medical`, {
+        method: 'POST',
+        body: JSON.stringify({ cert_type: medType, expires_at: medDate }),
+      })
+      if (medFile && created?.id) {
+        await uploadAttachment(medFile, 'medical_certificate', created.id, 'Certificato medico')
+      }
+      setMedTarget(null)
+      setMedDate('')
+      setMedFile(null)
+      load()
+    } catch (err) {
+      setMedError(err instanceof Error ? err.message : 'Errore salvataggio certificato')
+    }
+  }
+
+  function openDocs(a: Athlete) {
+    setDocsTarget(a)
+    setDocsList([])
+    setDocLabel('')
+    setDocFile(null)
+    setDocInputKey((k) => k + 1)
+    setDocError('')
+    apiFetch<Attachment[]>(`/api/attachments?entity_type=athlete_document&entity_id=${encodeURIComponent(a.id)}`)
+      .then(setDocsList)
+      .catch(() => setDocsList([]))
+  }
+
+  async function uploadAthleteDoc(e: FormEvent) {
+    e.preventDefault()
+    if (!docsTarget || !docFile) return
+    setDocError('')
+    try {
+      await uploadAttachment(docFile, 'athlete_document', docsTarget.id, docLabel.trim())
+      setDocLabel('')
+      setDocFile(null)
+      setDocInputKey((k) => k + 1)
+      const updated = await apiFetch<Attachment[]>(
+        `/api/attachments?entity_type=athlete_document&entity_id=${encodeURIComponent(docsTarget.id)}`
+      )
+      setDocsList(updated)
+    } catch (err) {
+      setDocError(err instanceof Error ? err.message : 'Errore caricamento documento')
+    }
+  }
+
+  async function deleteAthleteDoc(id: string) {
+    if (!docsTarget) return
+    await apiFetch(`/api/attachments/${id}`, { method: 'DELETE' })
+    setDocsList((prev) => prev.filter((d) => d.id !== id))
   }
 
   async function archiveAthlete(id: string) {
@@ -153,18 +207,40 @@ export function AthletesPage() {
                     </div>
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${badgeMap[a.medical_status]}`}>
-                      {a.medical_status === 'missing'
-                        ? 'Mancante'
-                        : `${a.medical_type === 'agonistico' ? 'Agon.' : 'Non agon.'} · ${formatDateIT(a.medical_expires_at)}`}
-                    </span>
+                    <div className="inline-flex items-center gap-1.5">
+                      <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${badgeMap[a.medical_status]}`}>
+                        {a.medical_status === 'missing'
+                          ? 'Mancante'
+                          : `${a.medical_type === 'agonistico' ? 'Agon.' : 'Non agon.'} · ${formatDateIT(a.medical_expires_at)}`}
+                      </span>
+                      {a.medical_attachment_url && (
+                        <a
+                          href={a.medical_attachment_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Apri scansione certificato medico"
+                          className="text-slate-500 hover:text-emerald-700"
+                        >
+                          <Paperclip className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <button
+                      onClick={() => openDocs(a)}
+                      title="Documenti atleta"
+                      className="p-1.5 text-slate-500 hover:text-slate-900"
+                    >
+                      <FileText className="w-4 h-4" />
+                    </button>
                     <button
                       onClick={() => {
                         setMedTarget(a)
                         setMedDate(a.medical_expires_at || '')
                         setMedType(a.medical_type || 'non_agonistico')
+                        setMedFile(null)
+                        setMedError('')
                       }}
                       title="Aggiorna certificato medico"
                       className="p-1.5 text-slate-500 hover:text-emerald-700"
@@ -348,6 +424,16 @@ export function AthletesPage() {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">Scansione PDF o immagine (opzionale)</label>
+              <input
+                type="file"
+                accept="application/pdf,image/png,image/jpeg,image/webp"
+                onChange={(e) => setMedFile(e.target.files?.[0] || null)}
+                className="w-full text-xs text-slate-600"
+              />
+            </div>
+            {medError && <div className="text-xs text-red-600">{medError}</div>}
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setMedTarget(null)} className="px-3 py-2 text-sm text-slate-600">
                 Annulla
@@ -355,6 +441,82 @@ export function AthletesPage() {
               <button className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-medium">Salva</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Athlete Documents Modal */}
+      {docsTarget && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg">
+                Documenti · {docsTarget.first_name} {docsTarget.last_name}
+              </h3>
+              <button type="button" onClick={() => setDocsTarget(null)}>
+                <X className="w-5 h-5 text-slate-400" />
+              </button>
+            </div>
+
+            <form onSubmit={uploadAthleteDoc} className="space-y-3 border-b border-slate-100 pb-4">
+              <input
+                value={docLabel}
+                onChange={(e) => setDocLabel(e.target.value)}
+                placeholder="Etichetta (es. Carta d'identità, Modulo firmato)"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <input
+                key={docInputKey}
+                type="file"
+                required
+                accept="application/pdf,image/png,image/jpeg,image/webp"
+                onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                className="w-full text-xs text-slate-600"
+              />
+              {docError && <div className="text-xs text-red-600">{docError}</div>}
+              <button className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-medium">
+                <Upload className="w-3.5 h-3.5" /> Carica documento
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              {docsList.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-4">Nessun documento caricato per questo atleta.</p>
+              ) : (
+                docsList.map((d) => (
+                  <div
+                    key={d.id}
+                    className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900 truncate">{d.label || d.filename}</div>
+                      <div className="text-slate-500 truncate">
+                        {d.filename} · {Math.max(1, Math.round(d.size_bytes / 1024))} KB
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <a
+                        href={d.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="p-1 text-slate-500 hover:text-emerald-700"
+                        title="Apri"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => deleteAthleteDoc(d.id)}
+                        className="p-1 text-slate-400 hover:text-red-600"
+                        title="Elimina"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

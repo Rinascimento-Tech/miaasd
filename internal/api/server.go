@@ -7,9 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/baldarn/miaasd/internal/auth"
+	"github.com/baldarn/miaasd/internal/storage"
 	"github.com/google/uuid"
 )
 
@@ -18,12 +20,18 @@ type ctxKey string
 const principalKey ctxKey = "principal"
 
 type Server struct {
-	DB     *sql.DB
-	DBPath string
+	DB      *sql.DB
+	DBPath  string
+	Store   storage.Store
+	storeMu sync.Mutex
 }
 
-func NewServer(db *sql.DB, dbPath string) *Server {
-	return &Server{DB: db, DBPath: dbPath}
+func NewServer(db *sql.DB, dbPath string, stores ...storage.Store) *Server {
+	var st storage.Store
+	if len(stores) > 0 {
+		st = stores[0]
+	}
+	return &Server{DB: db, DBPath: dbPath, Store: st}
 }
 
 func (s *Server) Routes(spaHandler http.Handler) http.Handler {
@@ -80,6 +88,12 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("GET /api/enroll-forms", s.requireAuth(s.handleListEnrollForms))
 	mux.Handle("POST /api/enroll-forms", s.requireAuth(s.handleCreateEnrollForm))
 	mux.Handle("DELETE /api/enroll-forms/{id}", s.requireAuth(s.handleDeleteEnrollForm))
+
+	// File Attachments
+	mux.Handle("GET /api/attachments", s.requireAuth(s.handleListAttachments))
+	mux.Handle("POST /api/attachments", s.requireAuth(s.handleUploadAttachment))
+	mux.Handle("GET /api/attachments/{id}", s.requireAuth(s.handleGetAttachment))
+	mux.Handle("DELETE /api/attachments/{id}", s.requireAuth(s.handleDeleteAttachment))
 
 	// Embedded SPA fallback
 	if spaHandler != nil {
