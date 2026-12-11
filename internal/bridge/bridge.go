@@ -4,43 +4,659 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
 
-// TunnelFrame is a newline-delimited JSON frame exchanged between miaasd-relay and a MiaASD bridge client.
+const (
+	UpgradeProtocol  = "miaasd-tunnel-v1"
+	MaxFrameBytes    = 32 * 1024 * 1024
+	MaxBodyBytes     = 20 * 1024 * 1024
+	DefaultTrialDays = 30
+)
+
+// TunnelFrame is a length-prefixed JSON frame exchanged over a hijacked HTTP/1.1 Upgrade connection.
 type TunnelFrame struct {
-	Type    string              `json:"type"` // auth | auth_ok | auth_err | req | res | ping | pong
+	Type    string              `json:"type"` // req | resp | ping | pong
 	ID      string              `json:"id,omitempty"`
-	Slug    string              `json:"slug,omitempty"`
-	Token   string              `json:"token,omitempty"`
-	Error   string              `json:"error,omitempty"`
 	Method  string              `json:"method,omitempty"`
 	Path    string              `json:"path,omitempty"`
-	Headers map[string][]string `json:"headers,omitempty"`
+	Query   string              `json:"query,omitempty"`
 	Status  int                 `json:"status,omitempty"`
-	BodyB64 string              `json:"body_b64,omitempty"`
+	Headers map[string][]string `json:"headers,omitempty"`
+	Body    []byte              `json:"body,omitempty"`
+	Error   string              `json:"error,omitempty"`
 }
 
-// ClientStatus reports live bridge connection state to the UI and Windows system tray.
+type FrameConn struct {
+	raw net.Conn
+	r   *bufio.Reader
+	wmu sync.Mutex
+}
+
+func NewFrameConn(raw net.Conn, br *bufio.Reader) *FrameConn {
+	if br == nil {
+		br = bufio.NewReader(raw)
+	}
+	return &FrameConn{raw: raw, r: br}
+}
+
+func (c *FrameConn) Close() error { return c.raw.Close() }
+
+func (c *FrameConn) WriteFrame(f TunnelFrame) error {
+	payload, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	if len(payload) > MaxFrameBytes {
+		return fmt.Errorf("frame too large: %d", len(payload))
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(payload)))
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if _, err := c.raw.Write(hdr[:]); err != nil {
+		return err
+	}
+	_, err = c.raw.Write(payload)
+	return err
+}
+
+func (c *FrameConn) ReadFrame() (TunnelFrame, error) {
+	var hdr [4]byte
+	if _, err := io.ReadFull(c.r, hdr[:]); err != nil {
+		return TunnelFrame{}, err
+	}
+	size := binary.BigEndian.Uint32(hdr[:])
+	if size == 0 || size > MaxFrameBytes {
+		return TunnelFrame{}, errors.New("invalid frame size")
+	}
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(c.r, buf); err != nil {
+		return TunnelFrame{}, err
+	}
+	var f TunnelFrame
+	if err := json.Unmarshal(buf, &f); err != nil {
+		return TunnelFrame{}, err
+	}
+	return f, nil
+}
+
+// --- Persistent Account Store (mirrors confluo-relay accounts.json) ---
+
+type Account struct {
+	Slug           string    `json:"slug"`
+	TokenHash      string    `json:"token_hash"`
+	CreatedAt      time.Time `json:"created_at"`
+	TrialExpiresAt time.Time `json:"trial_expires_at"`
+	PaidUntil      time.Time `json:"paid_until,omitempty"`
+	Suspended      bool      `json:"suspended,omitempty"`
+}
+
+func (a Account) EffectiveStatus(now time.Time) string {
+	if a.Suspended {
+		return "suspended"
+	}
+	if !a.PaidUntil.IsZero() && now.Before(a.PaidUntil) {
+		return "active"
+	}
+	if now.Before(a.TrialExpiresAt) {
+		return "trial"
+	}
+	return "expired"
+}
+
+func (a Account) DaysRemaining(now time.Time) int {
+	until := a.TrialExpiresAt
+	if !a.PaidUntil.IsZero() && a.PaidUntil.After(until) {
+		until = a.PaidUntil
+	}
+	if !now.Before(until) {
+		return 0
+	}
+	d := until.Sub(now)
+	days := int(d.Hours() / 24)
+	if d%(24*time.Hour) > 0 {
+		days++
+	}
+	return days
+}
+
+type AccountStore struct {
+	mu       sync.RWMutex
+	path     string
+	accounts map[string]Account
+	nowFunc  func() time.Time
+}
+
+func NewAccountStore(path string) (*AccountStore, error) {
+	s := &AccountStore{
+		path:     path,
+		accounts: map[string]Account{},
+		nowFunc:  time.Now,
+	}
+	if path != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			var list []Account
+			if json.Unmarshal(b, &list) == nil {
+				for _, a := range list {
+					s.accounts[a.Slug] = a
+				}
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func (s *AccountStore) Now() time.Time {
+	s.mu.RLock()
+	fn := s.nowFunc
+	s.mu.RUnlock()
+	return fn().UTC()
+}
+
+func hashToken(tok string) string {
+	h := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(h[:])
+}
+
+func randomHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func (s *AccountStore) saveLocked() error {
+	if s.path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	list := make([]Account, 0, len(s.accounts))
+	for _, a := range s.accounts {
+		list = append(list, a)
+	}
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func (s *AccountStore) CreateTrial(preferredSlug string) (Account, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slug := strings.ToLower(strings.TrimSpace(preferredSlug))
+	if slug == "" {
+		rnd, err := randomHex(4)
+		if err != nil {
+			return Account{}, "", err
+		}
+		slug = "asd-" + rnd
+	}
+	if _, exists := s.accounts[slug]; exists {
+		rnd, _ := randomHex(2)
+		slug = slug + "-" + rnd
+	}
+	tok, err := randomHex(24)
+	if err != nil {
+		return Account{}, "", err
+	}
+	now := s.nowFunc().UTC()
+	acc := Account{
+		Slug:           slug,
+		TokenHash:      hashToken(tok),
+		CreatedAt:      now,
+		TrialExpiresAt: now.AddDate(0, 0, DefaultTrialDays),
+	}
+	s.accounts[slug] = acc
+	if err := s.saveLocked(); err != nil {
+		return Account{}, "", err
+	}
+	return acc, tok, nil
+}
+
+func (s *AccountStore) Authenticate(token string) (Account, bool) {
+	if token == "" {
+		return Account{}, false
+	}
+	want := hashToken(token)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, a := range s.accounts {
+		if subtle.ConstantTimeCompare([]byte(a.TokenHash), []byte(want)) == 1 {
+			return a, true
+		}
+	}
+	return Account{}, false
+}
+
+func (s *AccountStore) ApplyBilling(slug, action string, days int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.accounts[slug]
+	if !ok {
+		return fmt.Errorf("account not found")
+	}
+	now := s.nowFunc().UTC()
+	switch action {
+	case "activate", "renew":
+		if days <= 0 {
+			days = 30
+		}
+		base := now
+		if acc.PaidUntil.After(base) {
+			base = acc.PaidUntil
+		}
+		acc.PaidUntil = base.AddDate(0, 0, days)
+		acc.Suspended = false
+	case "suspend":
+		acc.Suspended = true
+	case "unsuspend":
+		acc.Suspended = false
+	default:
+		return fmt.Errorf("unknown billing action %q", action)
+	}
+	s.accounts[slug] = acc
+	return s.saveLocked()
+}
+
+// --- Relay Server (single HTTP/443 port behind Caddy, mirrors confluo-relay) ---
+
+type RelayConfig struct {
+	BaseDomain     string
+	CheckoutBase   string
+	WebhookSecret  string
+	RequestTimeout time.Duration
+}
+
+type relaySession struct {
+	slug    string
+	conn    *FrameConn
+	mu      sync.Mutex
+	pending map[string]chan TunnelFrame
+	closed  chan struct{}
+}
+
+func (rs *relaySession) readLoop(onClose func()) {
+	defer func() {
+		rs.mu.Lock()
+		for id, ch := range rs.pending {
+			close(ch)
+			delete(rs.pending, id)
+		}
+		rs.mu.Unlock()
+		close(rs.closed)
+		_ = rs.conn.Close()
+		onClose()
+	}()
+	for {
+		f, err := rs.conn.ReadFrame()
+		if err != nil {
+			return
+		}
+		switch f.Type {
+		case "ping":
+			_ = rs.conn.WriteFrame(TunnelFrame{Type: "pong"})
+		case "resp":
+			rs.mu.Lock()
+			ch, ok := rs.pending[f.ID]
+			if ok {
+				delete(rs.pending, f.ID)
+			}
+			rs.mu.Unlock()
+			if ok {
+				ch <- f
+				close(ch)
+			}
+		}
+	}
+}
+
+func (rs *relaySession) roundTrip(req TunnelFrame, timeout time.Duration) (TunnelFrame, error) {
+	ch := make(chan TunnelFrame, 1)
+	rs.mu.Lock()
+	select {
+	case <-rs.closed:
+		rs.mu.Unlock()
+		return TunnelFrame{}, errors.New("tunnel closed")
+	default:
+		rs.pending[req.ID] = ch
+	}
+	rs.mu.Unlock()
+
+	if err := rs.conn.WriteFrame(req); err != nil {
+		rs.mu.Lock()
+		delete(rs.pending, req.ID)
+		rs.mu.Unlock()
+		return TunnelFrame{}, err
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			return TunnelFrame{}, errors.New("tunnel disconnected")
+		}
+		return resp, nil
+	case <-t.C:
+		rs.mu.Lock()
+		delete(rs.pending, req.ID)
+		rs.mu.Unlock()
+		return TunnelFrame{}, errors.New("upstream timeout")
+	}
+}
+
+type RelayServer struct {
+	cfg       RelayConfig
+	store     *AccountStore
+	mu        sync.RWMutex
+	sessions  map[string]*relaySession
+	trialMu   sync.Mutex
+	trialHits map[string][]time.Time
+}
+
+func NewRelayServer(cfg RelayConfig, st *AccountStore) *RelayServer {
+	if cfg.BaseDomain == "" {
+		cfg.BaseDomain = "relay.miaasd.it"
+	}
+	if cfg.CheckoutBase == "" {
+		cfg.CheckoutBase = "https://miaasd.it/billing/checkout?plan=bridge&slug="
+	}
+	if cfg.RequestTimeout <= 0 {
+		cfg.RequestTimeout = 30 * time.Second
+	}
+	return &RelayServer{
+		cfg:       cfg,
+		store:     st,
+		sessions:  map[string]*relaySession{},
+		trialHits: map[string][]time.Time{},
+	}
+}
+
+func stripPort(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return strings.ToLower(h)
+	}
+	return strings.ToLower(host)
+}
+
+func bearerToken(r *http.Request) string {
+	a := r.Header.Get("Authorization")
+	if len(a) > 7 && strings.EqualFold(a[:7], "Bearer ") {
+		return strings.TrimSpace(a[7:])
+	}
+	return ""
+}
+
+func (s *RelayServer) extractSlug(host string) (string, bool) {
+	suffix := "." + strings.ToLower(s.cfg.BaseDomain)
+	if !strings.HasSuffix(host, suffix) {
+		return "", false
+	}
+	slug := strings.TrimSuffix(host, suffix)
+	if slug == "" || strings.Contains(slug, ".") {
+		return "", false
+	}
+	return slug, true
+}
+
+func (s *RelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if slug, ok := s.extractSlug(stripPort(r.Host)); ok {
+		s.handleSubdomainProxy(w, r, slug)
+		return
+	}
+	switch {
+	case r.URL.Path == "/healthz" && r.Method == http.MethodGet:
+		writeJSONResp(w, http.StatusOK, map[string]any{"ok": true})
+	case r.URL.Path == "/api/v1/trials" && r.Method == http.MethodPost:
+		s.handleCreateTrial(w, r)
+	case r.URL.Path == "/api/v1/status" && r.Method == http.MethodGet:
+		s.handleStatus(w, r)
+	case r.URL.Path == "/api/v1/webhooks/billing" && r.Method == http.MethodPost:
+		s.handleBillingWebhook(w, r)
+	case r.URL.Path == "/tunnel/connect" && r.Method == http.MethodGet:
+		s.handleTunnelConnect(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *RelayServer) allowTrial(remoteAddr string) bool {
+	ip := stripPort(remoteAddr)
+	now := s.store.Now()
+	cutoff := now.Add(-time.Hour)
+	s.trialMu.Lock()
+	defer s.trialMu.Unlock()
+	kept := s.trialHits[ip][:0]
+	for _, ts := range s.trialHits[ip] {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= 10 {
+		s.trialHits[ip] = kept
+		return false
+	}
+	s.trialHits[ip] = append(kept, now)
+	return true
+}
+
+func (s *RelayServer) handleCreateTrial(w http.ResponseWriter, r *http.Request) {
+	if !s.allowTrial(r.RemoteAddr) {
+		writeJSONResp(w, http.StatusTooManyRequests, map[string]any{"error": "too many trial requests"})
+		return
+	}
+	var req struct {
+		Slug string `json:"slug"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req)
+	acc, token, err := s.store.CreateTrial(req.Slug)
+	if err != nil {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]any{"error": "failed to provision trial"})
+		return
+	}
+	domain := fmt.Sprintf("%s.%s", acc.Slug, s.cfg.BaseDomain)
+	writeJSONResp(w, http.StatusCreated, map[string]any{
+		"slug":             acc.Slug,
+		"domain":           domain,
+		"public_url":       "https://" + domain,
+		"token":            token,
+		"status":           "trial",
+		"days_remaining":   acc.DaysRemaining(s.store.Now()),
+		"trial_expires_at": acc.TrialExpiresAt.Format(time.RFC3339),
+		"checkout_url":     s.cfg.CheckoutBase + acc.Slug,
+	})
+}
+
+func (s *RelayServer) handleStatus(w http.ResponseWriter, r *http.Request) {
+	acc, ok := s.store.Authenticate(bearerToken(r))
+	if !ok {
+		writeJSONResp(w, http.StatusUnauthorized, map[string]any{"error": "invalid relay token"})
+		return
+	}
+	now := s.store.Now()
+	s.mu.RLock()
+	_, connected := s.sessions[acc.Slug]
+	s.mu.RUnlock()
+	domain := fmt.Sprintf("%s.%s", acc.Slug, s.cfg.BaseDomain)
+	writeJSONResp(w, http.StatusOK, map[string]any{
+		"slug":             acc.Slug,
+		"domain":           domain,
+		"public_url":       "https://" + domain,
+		"status":           acc.EffectiveStatus(now),
+		"days_remaining":   acc.DaysRemaining(now),
+		"connected":        connected,
+		"trial_expires_at": acc.TrialExpiresAt.Format(time.RFC3339),
+		"checkout_url":     s.cfg.CheckoutBase + acc.Slug,
+	})
+}
+
+func (s *RelayServer) handleBillingWebhook(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"error": "read failed"})
+		return
+	}
+	if s.cfg.WebhookSecret != "" {
+		mac := hmac.New(sha256.New, []byte(s.cfg.WebhookSecret))
+		mac.Write(body)
+		expected := hex.EncodeToString(mac.Sum(nil))
+		got := strings.TrimPrefix(r.Header.Get("X-Relay-Signature"), "sha256=")
+		if !hmac.Equal([]byte(expected), []byte(got)) {
+			writeJSONResp(w, http.StatusUnauthorized, map[string]any{"error": "invalid signature"})
+			return
+		}
+	}
+	var payload struct {
+		Slug   string `json:"slug"`
+		Action string `json:"action"` // activate | renew | suspend | unsuspend
+		Days   int    `json:"days"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.store.ApplyBilling(payload.Slug, payload.Action, payload.Days); err != nil {
+		writeJSONResp(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *RelayServer) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), UpgradeProtocol) {
+		writeJSONResp(w, http.StatusUpgradeRequired, map[string]any{"error": "upgrade required: " + UpgradeProtocol})
+		return
+	}
+	acc, ok := s.store.Authenticate(bearerToken(r))
+	if !ok {
+		writeJSONResp(w, http.StatusUnauthorized, map[string]any{"error": "invalid token"})
+		return
+	}
+	st := acc.EffectiveStatus(s.store.Now())
+	if st != "trial" && st != "active" {
+		writeJSONResp(w, http.StatusPaymentRequired, map[string]any{"error": "subscription " + st})
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		writeJSONResp(w, http.StatusInternalServerError, map[string]any{"error": "hijacking unsupported"})
+		return
+	}
+	rawConn, brw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + UpgradeProtocol + "\r\n\r\n")
+	if err := brw.Flush(); err != nil {
+		_ = rawConn.Close()
+		return
+	}
+
+	fc := NewFrameConn(rawConn, brw.Reader)
+	sess := &relaySession{
+		slug:    acc.Slug,
+		conn:    fc,
+		pending: map[string]chan TunnelFrame{},
+		closed:  make(chan struct{}),
+	}
+	s.mu.Lock()
+	if old, exists := s.sessions[acc.Slug]; exists {
+		_ = old.conn.Close()
+	}
+	s.sessions[acc.Slug] = sess
+	s.mu.Unlock()
+
+	sess.readLoop(func() {
+		s.mu.Lock()
+		if s.sessions[acc.Slug] == sess {
+			delete(s.sessions, acc.Slug)
+		}
+		s.mu.Unlock()
+	})
+}
+
+func (s *RelayServer) handleSubdomainProxy(w http.ResponseWriter, r *http.Request, slug string) {
+	s.mu.RLock()
+	sess, ok := s.sessions[slug]
+	s.mu.RUnlock()
+	if !ok {
+		http.Error(w, "Club bridge offline", http.StatusBadGateway)
+		return
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes))
+	reqID, _ := randomHex(8)
+	resp, err := sess.roundTrip(TunnelFrame{
+		Type:    "req",
+		ID:      reqID,
+		Method:  r.Method,
+		Path:    r.URL.Path,
+		Query:   r.URL.RawQuery,
+		Headers: r.Header,
+		Body:    body,
+	}, s.cfg.RequestTimeout)
+	if err != nil {
+		http.Error(w, "Tunnel error: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	for k, vals := range resp.Headers {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	status := resp.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(resp.Body)
+}
+
+func writeJSONResp(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// --- Embedded Bridge Client (runs inside MiaASD, connects over HTTPS/443 HTTP Upgrade) ---
+
 type ClientStatus struct {
 	Enabled   bool   `json:"enabled"`
 	State     string `json:"state"` // disconnected | connecting | connected | error
 	PublicURL string `json:"public_url"`
-	RelayAddr string `json:"relay_addr"`
+	RelayURL  string `json:"relay_url"`
 	Slug      string `json:"slug"`
 	LastError string `json:"last_error"`
 }
 
-// Client maintains a persistent outbound reverse tunnel from a self-hosted MiaASD instance to miaasd-relay.
 type Client struct {
 	mu      sync.RWMutex
 	status  ClientStatus
@@ -55,28 +671,25 @@ func NewClient(handler http.Handler) *Client {
 	}
 }
 
-func (c *Client) SetHandler(h http.Handler) {
-	c.mu.Lock()
-	c.handler = h
-	c.mu.Unlock()
-}
-
 func (c *Client) Status() ClientStatus {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.status
 }
 
-func (c *Client) Configure(enabled bool, relayAddr, slug, token, publicDomain string) {
+func (c *Client) Configure(enabled bool, relayURL, slug, token, publicDomain string) {
 	c.mu.Lock()
 	if c.cancel != nil {
 		c.cancel()
 		c.cancel = nil
 	}
-	relayAddr = strings.TrimSpace(relayAddr)
+	relayURL = strings.TrimRight(strings.TrimSpace(relayURL), "/")
+	if relayURL != "" && !strings.HasPrefix(relayURL, "http://") && !strings.HasPrefix(relayURL, "https://") {
+		relayURL = "https://" + relayURL
+	}
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if publicDomain == "" {
-		publicDomain = "miaasd.it"
+		publicDomain = "relay.miaasd.it"
 	}
 	pubURL := ""
 	if slug != "" {
@@ -86,10 +699,10 @@ func (c *Client) Configure(enabled bool, relayAddr, slug, token, publicDomain st
 		Enabled:   enabled,
 		State:     "disconnected",
 		PublicURL: pubURL,
-		RelayAddr: relayAddr,
+		RelayURL:  relayURL,
 		Slug:      slug,
 	}
-	if !enabled || relayAddr == "" || slug == "" || token == "" {
+	if !enabled || relayURL == "" || token == "" {
 		c.mu.Unlock()
 		return
 	}
@@ -98,7 +711,7 @@ func (c *Client) Configure(enabled bool, relayAddr, slug, token, publicDomain st
 	c.status.State = "connecting"
 	c.mu.Unlock()
 
-	go c.loop(ctx, relayAddr, slug, token)
+	go c.loop(ctx, relayURL, token)
 }
 
 func (c *Client) Stop() {
@@ -111,13 +724,13 @@ func (c *Client) Stop() {
 	c.mu.Unlock()
 }
 
-func (c *Client) loop(ctx context.Context, relayAddr, slug, token string) {
+func (c *Client) loop(ctx context.Context, relayURL, token string) {
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		err := c.connectOnce(ctx, relayAddr, slug, token)
+		err := c.connectOnce(ctx, relayURL, token)
 		if ctx.Err() != nil {
 			return
 		}
@@ -127,7 +740,6 @@ func (c *Client) loop(ctx context.Context, relayAddr, slug, token string) {
 			c.status.LastError = err.Error()
 		}
 		c.mu.Unlock()
-
 		select {
 		case <-ctx.Done():
 			return
@@ -139,242 +751,124 @@ func (c *Client) loop(ctx context.Context, relayAddr, slug, token string) {
 	}
 }
 
-func (c *Client) connectOnce(ctx context.Context, relayAddr, slug, token string) error {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", relayAddr)
+func (c *Client) connectOnce(ctx context.Context, relayURL, token string) error {
+	u, err := url.Parse(relayURL)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	host := u.Host
+	if !strings.Contains(host, ":") {
+		if u.Scheme == "https" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
+	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	var rawConn net.Conn
+	if u.Scheme == "https" {
+		rawConn, err = tls.DialWithDialer(dialer, "tcp", host, &tls.Config{
+			ServerName: u.Hostname(),
+			MinVersion: tls.VersionTLS12,
+		})
+	} else {
+		rawConn, err = dialer.DialContext(ctx, "tcp", host)
+	}
+	if err != nil {
+		return err
+	}
+	defer rawConn.Close()
 
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			_ = rawConn.Close()
+		case <-done:
+		}
 	}()
 
-	enc := json.NewEncoder(conn)
-	if err := enc.Encode(TunnelFrame{Type: "auth", Slug: slug, Token: token}); err != nil {
+	reqStr := fmt.Sprintf(
+		"GET /tunnel/connect HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\nAuthorization: Bearer %s\r\n\r\n",
+		u.Host, UpgradeProtocol, token,
+	)
+	if _, err := io.WriteString(rawConn, reqStr); err != nil {
 		return err
 	}
 
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	if !sc.Scan() {
-		return fmt.Errorf("relay closed before auth reply")
-	}
-	var authReply TunnelFrame
-	if err := json.Unmarshal(sc.Bytes(), &authReply); err != nil {
+	br := bufio.NewReader(rawConn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
 		return err
 	}
-	if authReply.Type != "auth_ok" {
-		return fmt.Errorf("relay auth rejected: %s", authReply.Error)
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		return fmt.Errorf("relay rejected upgrade (%d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
+	fc := NewFrameConn(rawConn, br)
 	c.mu.Lock()
 	c.status.State = "connected"
 	c.status.LastError = ""
 	c.mu.Unlock()
 
-	var writeMu sync.Mutex
-	for sc.Scan() {
-		var frame TunnelFrame
-		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
-			continue
+	// Heartbeat ping every 25s
+	go func() {
+		t := time.NewTicker(25 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				if err := fc.WriteFrame(TunnelFrame{Type: "ping"}); err != nil {
+					_ = fc.Close()
+					return
+				}
+			}
 		}
-		if frame.Type == "ping" {
-			writeMu.Lock()
-			_ = enc.Encode(TunnelFrame{Type: "pong"})
-			writeMu.Unlock()
-			continue
+	}()
+
+	for {
+		frame, err := fc.ReadFrame()
+		if err != nil {
+			return err
 		}
 		if frame.Type != "req" {
 			continue
 		}
-
-		c.mu.RLock()
-		h := c.handler
-		c.mu.RUnlock()
-		if h == nil {
-			continue
-		}
-
-		bodyBytes, _ := base64.StdEncoding.DecodeString(frame.BodyB64)
-		req := httptest.NewRequest(frame.Method, frame.Path, bytes.NewReader(bodyBytes))
-		for k, vals := range frame.Headers {
-			for _, v := range vals {
-				req.Header.Add(k, v)
+		go func(f TunnelFrame) {
+			c.mu.RLock()
+			h := c.handler
+			c.mu.RUnlock()
+			if h == nil {
+				return
 			}
-		}
-		req.Header.Set("X-Forwarded-Proto", "https")
-
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		resp := rec.Result()
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		writeMu.Lock()
-		err := enc.Encode(TunnelFrame{
-			Type:    "res",
-			ID:      frame.ID,
-			Status:  resp.StatusCode,
-			Headers: resp.Header,
-			BodyB64: base64.StdEncoding.EncodeToString(respBody),
-		})
-		writeMu.Unlock()
-		if err != nil {
-			return err
-		}
-	}
-	return sc.Err()
-}
-
-// RelayServer routes incoming HTTPS/HTTP requests for <slug>.<domain> over registered client tunnels.
-type RelayServer struct {
-	BaseDomain string
-	AuthCheck  func(slug, token string) bool
-
-	mu      sync.RWMutex
-	tunnels map[string]*relayPeer
-}
-
-type relayPeer struct {
-	conn    net.Conn
-	enc     *json.Encoder
-	writeMu sync.Mutex
-	pending map[string]chan TunnelFrame
-	pendMu  sync.Mutex
-}
-
-func NewRelayServer(baseDomain string, authCheck func(slug, token string) bool) *RelayServer {
-	return &RelayServer{
-		BaseDomain: strings.ToLower(strings.TrimSpace(baseDomain)),
-		AuthCheck:  authCheck,
-		tunnels:    map[string]*relayPeer{},
-	}
-}
-
-// HandleTunnelConn serves one persistent outbound connection from a MiaASD client.
-func (r *RelayServer) HandleTunnelConn(conn net.Conn) {
-	defer conn.Close()
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	enc := json.NewEncoder(conn)
-
-	if !sc.Scan() {
-		return
-	}
-	var authFrame TunnelFrame
-	if err := json.Unmarshal(sc.Bytes(), &authFrame); err != nil || authFrame.Type != "auth" {
-		_ = enc.Encode(TunnelFrame{Type: "auth_err", Error: "invalid auth frame"})
-		return
-	}
-	slug := strings.ToLower(strings.TrimSpace(authFrame.Slug))
-	if slug == "" || (r.AuthCheck != nil && !r.AuthCheck(slug, authFrame.Token)) {
-		_ = enc.Encode(TunnelFrame{Type: "auth_err", Error: "unauthorized"})
-		return
-	}
-	_ = enc.Encode(TunnelFrame{Type: "auth_ok"})
-
-	peer := &relayPeer{
-		conn:    conn,
-		enc:     enc,
-		pending: map[string]chan TunnelFrame{},
-	}
-	r.mu.Lock()
-	r.tunnels[slug] = peer
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		if r.tunnels[slug] == peer {
-			delete(r.tunnels, slug)
-		}
-		r.mu.Unlock()
-	}()
-
-	for sc.Scan() {
-		var frame TunnelFrame
-		if err := json.Unmarshal(sc.Bytes(), &frame); err != nil {
-			continue
-		}
-		if frame.Type == "res" && frame.ID != "" {
-			peer.pendMu.Lock()
-			ch, ok := peer.pending[frame.ID]
-			if ok {
-				delete(peer.pending, frame.ID)
+			target := f.Path
+			if f.Query != "" {
+				target += "?" + f.Query
 			}
-			peer.pendMu.Unlock()
-			if ok {
-				ch <- frame
+			req := httptest.NewRequest(f.Method, target, bytes.NewReader(f.Body))
+			for k, vals := range f.Headers {
+				for _, v := range vals {
+					req.Header.Add(k, v)
+				}
 			}
-		}
-	}
-}
-
-func (r *RelayServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	host := strings.ToLower(req.Host)
-	if idx := strings.Index(host, ":"); idx != -1 {
-		host = host[:idx]
-	}
-	slug := ""
-	if r.BaseDomain != "" && strings.HasSuffix(host, "."+r.BaseDomain) {
-		slug = strings.TrimSuffix(host, "."+r.BaseDomain)
-	} else if s := req.Header.Get("X-MiaASD-Slug"); s != "" {
-		slug = strings.ToLower(strings.TrimSpace(s))
-	}
-	if slug == "" {
-		http.Error(w, "MiaASD Relay online — specify a club subdomain", http.StatusOK)
-		return
-	}
-
-	r.mu.RLock()
-	peer, ok := r.tunnels[slug]
-	r.mu.RUnlock()
-	if !ok {
-		http.Error(w, "Club bridge offline", http.StatusBadGateway)
-		return
-	}
-
-	body, _ := io.ReadAll(io.LimitReader(req.Body, 12<<20))
-	reqID := fmt.Sprintf("%d", time.Now().UnixNano())
-	ch := make(chan TunnelFrame, 1)
-
-	peer.pendMu.Lock()
-	peer.pending[reqID] = ch
-	peer.pendMu.Unlock()
-
-	peer.writeMu.Lock()
-	err := peer.enc.Encode(TunnelFrame{
-		Type:    "req",
-		ID:      reqID,
-		Method:  req.Method,
-		Path:    req.URL.RequestURI(),
-		Headers: req.Header,
-		BodyB64: base64.StdEncoding.EncodeToString(body),
-	})
-	peer.writeMu.Unlock()
-	if err != nil {
-		http.Error(w, "Tunnel write error", http.StatusBadGateway)
-		return
-	}
-
-	select {
-	case res := <-ch:
-		for k, vals := range res.Headers {
-			for _, v := range vals {
-				w.Header().Add(k, v)
-			}
-		}
-		if res.Status == 0 {
-			res.Status = http.StatusOK
-		}
-		w.WriteHeader(res.Status)
-		respBody, _ := base64.StdEncoding.DecodeString(res.BodyB64)
-		_, _ = w.Write(respBody)
-	case <-time.After(25 * time.Second):
-		peer.pendMu.Lock()
-		delete(peer.pending, reqID)
-		peer.pendMu.Unlock()
-		http.Error(w, "Tunnel timeout", http.StatusGatewayTimeout)
+			req.Header.Set("X-Forwarded-Proto", "https")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			res := rec.Result()
+			rb, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			_ = fc.WriteFrame(TunnelFrame{
+				Type:    "resp",
+				ID:      f.ID,
+				Status:  res.StatusCode,
+				Headers: res.Header,
+				Body:    rb,
+			})
+		}(frame)
 	}
 }

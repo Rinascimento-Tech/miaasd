@@ -1,8 +1,24 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
+	"time"
 )
+
+func normalizeRelayURL(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" || raw == "relay.miaasd.it:9443" {
+		return "https://relay.miaasd.it"
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return "https://" + raw
+	}
+	return raw
+}
 
 func (s *Server) handleGetBridgeSettings(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
@@ -12,6 +28,11 @@ func (s *Server) handleGetBridgeSettings(w http.ResponseWriter, r *http.Request)
 		SELECT bridge_enabled, bridge_relay_addr, bridge_slug, bridge_token, bridge_domain
 		FROM organizations WHERE id = ?
 	`, p.OrgID).Scan(&en, &relayAddr, &slug, &token, &domain)
+
+	relayURL := normalizeRelayURL(relayAddr)
+	if domain == "" || domain == "miaasd.it" {
+		domain = "relay.miaasd.it"
+	}
 
 	state := "disconnected"
 	publicURL := ""
@@ -27,7 +48,7 @@ func (s *Server) handleGetBridgeSettings(w http.ResponseWriter, r *http.Request)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled":    en == 1,
-		"relay_addr": relayAddr,
+		"relay_url":  relayURL,
 		"slug":       slug,
 		"token":      token,
 		"domain":     domain,
@@ -41,6 +62,7 @@ func (s *Server) handleUpdateBridgeSettings(w http.ResponseWriter, r *http.Reque
 	p := principalFrom(r)
 	var req struct {
 		Enabled   bool   `json:"enabled"`
+		RelayURL  string `json:"relay_url"`
 		RelayAddr string `json:"relay_addr"`
 		Slug      string `json:"slug"`
 		Token     string `json:"token"`
@@ -50,11 +72,13 @@ func (s *Server) handleUpdateBridgeSettings(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if cleanStr(req.RelayAddr) == "" {
-		req.RelayAddr = "relay.miaasd.it:9443"
+	relayURL := req.RelayURL
+	if relayURL == "" {
+		relayURL = req.RelayAddr
 	}
+	relayURL = normalizeRelayURL(relayURL)
 	if cleanStr(req.Domain) == "" {
-		req.Domain = "miaasd.it"
+		req.Domain = "relay.miaasd.it"
 	}
 	slug := slugify(req.Slug)
 	en := 0
@@ -65,13 +89,81 @@ func (s *Server) handleUpdateBridgeSettings(w http.ResponseWriter, r *http.Reque
 		UPDATE organizations
 		SET bridge_enabled = ?, bridge_relay_addr = ?, bridge_slug = ?, bridge_token = ?, bridge_domain = ?
 		WHERE id = ?
-	`, en, cleanStr(req.RelayAddr), slug, cleanStr(req.Token), cleanStr(req.Domain), p.OrgID)
+	`, en, relayURL, slug, cleanStr(req.Token), cleanStr(req.Domain), p.OrgID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore salvataggio bridge")
 		return
 	}
 	if s.Bridge != nil {
-		s.Bridge.Configure(req.Enabled, cleanStr(req.RelayAddr), slug, cleanStr(req.Token), cleanStr(req.Domain))
+		s.Bridge.Configure(req.Enabled, relayURL, slug, cleanStr(req.Token), cleanStr(req.Domain))
 	}
 	s.handleGetBridgeSettings(w, r)
+}
+
+// handleStartBridgeTrial provisions a free 30-day relay trial on miaasd-relay in 1 click (mirrors confluo-relay).
+func (s *Server) handleStartBridgeTrial(w http.ResponseWriter, r *http.Request) {
+	p := principalFrom(r)
+	var req struct {
+		RelayURL string `json:"relay_url"`
+		Slug     string `json:"slug"`
+	}
+	_ = decodeJSON(r, &req)
+	relayURL := normalizeRelayURL(req.RelayURL)
+
+	if cleanStr(req.Slug) == "" {
+		var name string
+		_ = s.DB.QueryRow(`SELECT name FROM organizations WHERE id = ?`, p.OrgID).Scan(&name)
+		req.Slug = slugify(name)
+	}
+
+	payload, _ := json.Marshal(map[string]string{"slug": slugify(req.Slug)})
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Post(relayURL+"/api/v1/trials", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "Impossibile contattare il relay: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeError(w, http.StatusBadGateway, "Relay ha rifiutato la prova: "+strings.TrimSpace(string(body)))
+		return
+	}
+
+	var tr struct {
+		Slug           string `json:"slug"`
+		Domain         string `json:"domain"`
+		PublicURL      string `json:"public_url"`
+		Token          string `json:"token"`
+		TrialExpiresAt string `json:"trial_expires_at"`
+		CheckoutURL    string `json:"checkout_url"`
+	}
+	if err := json.Unmarshal(body, &tr); err != nil || tr.Token == "" {
+		writeError(w, http.StatusBadGateway, "Risposta relay non valida")
+		return
+	}
+
+	baseDomain := strings.TrimPrefix(tr.Domain, tr.Slug+".")
+	if baseDomain == "" {
+		baseDomain = "relay.miaasd.it"
+	}
+
+	_, _ = s.DB.Exec(`
+		UPDATE organizations
+		SET bridge_enabled = 1, bridge_relay_addr = ?, bridge_slug = ?, bridge_token = ?, bridge_domain = ?
+		WHERE id = ?
+	`, relayURL, tr.Slug, tr.Token, baseDomain, p.OrgID)
+
+	if s.Bridge != nil {
+		s.Bridge.Configure(true, relayURL, tr.Slug, tr.Token, baseDomain)
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"enabled":          true,
+		"relay_url":        relayURL,
+		"slug":             tr.Slug,
+		"public_url":       tr.PublicURL,
+		"trial_expires_at": tr.TrialExpiresAt,
+		"checkout_url":     tr.CheckoutURL,
+	})
 }

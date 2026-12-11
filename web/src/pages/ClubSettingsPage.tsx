@@ -4,7 +4,7 @@ import { apiFetch, uploadAttachment, type Club, type Season } from '../lib/api'
 
 interface BridgeSettings {
   enabled: boolean
-  relay_addr: string
+  relay_url: string
   slug: string
   token: string
   domain: string
@@ -146,6 +146,20 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
     if (!bridge) return
     const updated = await apiFetch<BridgeSettings>('/api/bridge/settings', { method: 'PUT', body: JSON.stringify(bridge) })
     setBridge(updated)
+  }
+
+  async function startBridgeTrial() {
+    if (!bridge) return
+    try {
+      await apiFetch('/api/bridge/start-trial', {
+        method: 'POST',
+        body: JSON.stringify({ relay_url: bridge.relay_url, slug: bridge.slug }),
+      })
+      const updated = await apiFetch<BridgeSettings>('/api/bridge/settings')
+      setBridge(updated)
+    } catch (err) {
+      setBridge({ ...bridge, last_error: err instanceof Error ? err.message : 'Errore attivazione prova' })
+    }
   }
 
   async function runNotifCheck(dryRun: boolean) {
@@ -765,14 +779,25 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
             </span>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
-            <input
-              type="checkbox"
-              checked={bridge.enabled}
-              onChange={(e) => setBridge({ ...bridge, enabled: e.target.checked })}
-            />
-            Attiva tunnel HTTPS verso {bridge.relay_addr || 'relay.miaasd.it:9443'}
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={bridge.enabled}
+                onChange={(e) => setBridge({ ...bridge, enabled: e.target.checked })}
+              />
+              Attiva tunnel HTTPS su porta 443 ({bridge.relay_url || 'https://relay.miaasd.it'})
+            </label>
+            {!bridge.token && (
+              <button
+                type="button"
+                onClick={startBridgeTrial}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-medium"
+              >
+                Attiva prova gratuita 30 giorni (1 click)
+              </button>
+            )}
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
@@ -783,15 +808,15 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
             />
             <input
               type="password"
-              placeholder="Token pairing Bridge"
+              placeholder="Token Relay (auto con prova 1-click)"
               value={bridge.token}
               onChange={(e) => setBridge({ ...bridge, token: e.target.value })}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
             <input
-              placeholder="Relay (relay.miaasd.it:9443)"
-              value={bridge.relay_addr}
-              onChange={(e) => setBridge({ ...bridge, relay_addr: e.target.value })}
+              placeholder="URL Relay (https://relay.miaasd.it)"
+              value={bridge.relay_url}
+              onChange={(e) => setBridge({ ...bridge, relay_url: e.target.value })}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>

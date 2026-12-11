@@ -3,10 +3,8 @@ package main
 import (
 	"flag"
 	"log"
-	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/baldarn/miaasd/internal/bridge"
@@ -20,47 +18,28 @@ func envOr(k, def string) string {
 }
 
 func main() {
-	httpAddr := flag.String("http", envOr("MIAASD_RELAY_HTTP", ":8080"), "Public HTTP/HTTPS listen address")
-	tunnelAddr := flag.String("tunnel", envOr("MIAASD_RELAY_TUNNEL", ":9443"), "TCP listen address for club bridge clients")
-	baseDomain := flag.String("domain", envOr("MIAASD_RELAY_DOMAIN", "miaasd.it"), "Base domain for <club>.<domain> routing")
-	sharedToken := flag.String("token", os.Getenv("MIAASD_RELAY_TOKEN"), "Optional shared pairing token (empty = accept any non-empty token)")
-	tlsCert := flag.String("tls-cert", os.Getenv("MIAASD_RELAY_TLS_CERT"), "Optional TLS certificate PEM path")
-	tlsKey := flag.String("tls-key", os.Getenv("MIAASD_RELAY_TLS_KEY"), "Optional TLS private key PEM path")
+	listen := flag.String("listen", envOr("RELAY_LISTEN", ":8443"), "HTTP listen address (behind Caddy HTTPS)")
+	baseDomain := flag.String("domain", envOr("RELAY_BASE_DOMAIN", "relay.miaasd.it"), "Base domain for <slug>.<domain> routing")
+	dataFile := flag.String("data", envOr("RELAY_DATA_FILE", "/var/lib/miaasd-relay/accounts.json"), "Path to accounts.json")
+	checkoutBase := flag.String("checkout", envOr("RELAY_CHECKOUT_BASE", "https://miaasd.it/billing/checkout?plan=bridge&slug="), "Checkout URL prefix")
+	webhookSecret := flag.String("webhook-secret", os.Getenv("RELAY_WEBHOOK_SECRET"), "HMAC-SHA256 secret for billing webhooks")
 	flag.Parse()
 
-	relay := bridge.NewRelayServer(*baseDomain, func(slug, tok string) bool {
-		if strings.TrimSpace(slug) == "" || strings.TrimSpace(tok) == "" {
-			return false
-		}
-		if *sharedToken != "" {
-			return tok == *sharedToken
-		}
-		return true
-	})
-
-	tln, err := net.Listen("tcp", *tunnelAddr)
+	st, err := bridge.NewAccountStore(*dataFile)
 	if err != nil {
-		log.Fatalf("tunnel listen failed: %v", err)
+		log.Fatalf("relay store init failed: %v", err)
 	}
-	go func() {
-		log.Printf("miaasd-relay tunnel listener ready on %s", *tunnelAddr)
-		for {
-			conn, err := tln.Accept()
-			if err != nil {
-				continue
-			}
-			go relay.HandleTunnelConn(conn)
-		}
-	}()
+	relay := bridge.NewRelayServer(bridge.RelayConfig{
+		BaseDomain:    *baseDomain,
+		CheckoutBase:  *checkoutBase,
+		WebhookSecret: *webhookSecret,
+	}, st)
 
 	srv := &http.Server{
-		Addr:              *httpAddr,
+		Addr:              *listen,
 		Handler:           relay,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	log.Printf("miaasd-relay HTTP router ready on %s (domain: *.%s)", *httpAddr, *baseDomain)
-	if *tlsCert != "" && *tlsKey != "" {
-		log.Fatal(srv.ListenAndServeTLS(*tlsCert, *tlsKey))
-	}
+	log.Printf("miaasd-relay listening on %s (domain: *.%s, store: %s)", *listen, *baseDomain, *dataFile)
 	log.Fatal(srv.ListenAndServe())
 }

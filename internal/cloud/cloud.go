@@ -3,16 +3,21 @@ package cloud
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/baldarn/miaasd/internal/api"
 	"github.com/baldarn/miaasd/internal/db"
@@ -21,15 +26,46 @@ import (
 
 var validSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$`)
 
+const DefaultSaaSTrialDays = 30
+
+// TenantRecord tracks SaaS subscription & trial metadata per club (persisted in tenants.json).
+type TenantRecord struct {
+	Slug           string    `json:"slug"`
+	ClubName       string    `json:"club_name"`
+	OwnerEmail     string    `json:"owner_email"`
+	Plan           string    `json:"plan"` // saas_trial | saas_monthly | saas_yearly
+	CreatedAt      time.Time `json:"created_at"`
+	TrialExpiresAt time.Time `json:"trial_expires_at"`
+	PaidUntil      time.Time `json:"paid_until,omitempty"`
+	Suspended      bool      `json:"suspended,omitempty"`
+}
+
+func (tr TenantRecord) EffectiveStatus(now time.Time) string {
+	if tr.Suspended {
+		return "suspended"
+	}
+	if !tr.PaidUntil.IsZero() && now.Before(tr.PaidUntil) {
+		return "active"
+	}
+	if tr.TrialExpiresAt.IsZero() || now.Before(tr.TrialExpiresAt) {
+		return "trial"
+	}
+	return "expired"
+}
+
 // TenantManager routes <slug>.<baseDomain> requests to isolated per-club SQLite databases (MIAASD_MODE=cloud).
 type TenantManager struct {
-	BaseDir    string
-	BaseDomain string
-	SPAHandler http.Handler
-	AdminToken string
+	BaseDir       string
+	BaseDomain    string
+	SPAHandler    http.Handler
+	AdminToken    string
+	WebhookSecret string
 
-	mu      sync.RWMutex
-	tenants map[string]*tenantHandle
+	mu         sync.RWMutex
+	tenants    map[string]*tenantHandle
+	records    map[string]TenantRecord
+	signupMu   sync.Mutex
+	signupHits map[string][]time.Time
 }
 
 type tenantHandle struct {
@@ -41,13 +77,51 @@ func NewTenantManager(baseDir, baseDomain, adminToken string, spaHandler http.Ha
 	if err := os.MkdirAll(filepath.Join(baseDir, "tenants"), 0o755); err != nil {
 		return nil, err
 	}
-	return &TenantManager{
-		BaseDir:    baseDir,
-		BaseDomain: strings.ToLower(strings.TrimSpace(baseDomain)),
-		SPAHandler: spaHandler,
-		AdminToken: adminToken,
-		tenants:    map[string]*tenantHandle{},
-	}, nil
+	tm := &TenantManager{
+		BaseDir:       baseDir,
+		BaseDomain:    strings.ToLower(strings.TrimSpace(baseDomain)),
+		SPAHandler:    spaHandler,
+		AdminToken:    adminToken,
+		WebhookSecret: os.Getenv("CLOUD_WEBHOOK_SECRET"),
+		tenants:       map[string]*tenantHandle{},
+		records:       map[string]TenantRecord{},
+		signupHits:    map[string][]time.Time{},
+	}
+	tm.loadRecords()
+	return tm, nil
+}
+
+func (tm *TenantManager) recordsPath() string {
+	return filepath.Join(tm.BaseDir, "tenants.json")
+}
+
+func (tm *TenantManager) loadRecords() {
+	b, err := os.ReadFile(tm.recordsPath())
+	if err != nil {
+		return
+	}
+	var list []TenantRecord
+	if json.Unmarshal(b, &list) == nil {
+		for _, r := range list {
+			tm.records[r.Slug] = r
+		}
+	}
+}
+
+func (tm *TenantManager) saveRecordsLocked() error {
+	list := make([]TenantRecord, 0, len(tm.records))
+	for _, r := range tm.records {
+		list = append(list, r)
+	}
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := tm.recordsPath() + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, tm.recordsPath())
 }
 
 func (tm *TenantManager) tenantDir(slug string) string {
@@ -92,6 +166,16 @@ func (tm *TenantManager) getOrOpen(slug string) (*tenantHandle, error) {
 		handler: srv.Routes(tm.SPAHandler),
 	}
 	tm.tenants[slug] = th
+	if _, exists := tm.records[slug]; !exists {
+		now := time.Now().UTC()
+		tm.records[slug] = TenantRecord{
+			Slug:           slug,
+			Plan:           "saas_trial",
+			CreatedAt:      now,
+			TrialExpiresAt: now.AddDate(0, 0, DefaultSaaSTrialDays),
+		}
+		_ = tm.saveRecordsLocked()
+	}
 	return th, nil
 }
 
@@ -105,7 +189,6 @@ func (tm *TenantManager) ImportBackup(slug string, filename string, data []byte)
 		return err
 	}
 
-	// Close existing handle if loaded
 	tm.mu.Lock()
 	if old, ok := tm.tenants[slug]; ok {
 		_ = old.conn.Close()
@@ -166,13 +249,39 @@ func (tm *TenantManager) ImportBackup(slug string, filename string, data []byte)
 		}
 	}
 
-	// Re-open to apply any schema migrations
 	_, err := tm.getOrOpen(slug)
 	return err
 }
 
+func (tm *TenantManager) allowSignup(remoteAddr string) bool {
+	ip := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		ip = h
+	}
+	now := time.Now().UTC()
+	cutoff := now.Add(-time.Hour)
+	tm.signupMu.Lock()
+	defer tm.signupMu.Unlock()
+	kept := tm.signupHits[ip][:0]
+	for _, ts := range tm.signupHits[ip] {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= 10 {
+		tm.signupHits[ip] = kept
+		return false
+	}
+	tm.signupHits[ip] = append(kept, now)
+	return true
+}
+
 func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Control plane endpoints for multi-tenant provisioning & 1-click Local -> Cloud migration
+	if r.URL.Path == "/healthz" {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"mode":"cloud"}`))
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/cloud/") {
 		tm.handleControlPlane(w, r)
 		return
@@ -190,12 +299,9 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if slug == "" {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"mode":   "cloud",
-			"status": "ok",
-			"domain": tm.BaseDomain,
-		})
+		// Root domain SaaS landing & self-service 30-day trial signup page
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, saasSignupHTML, tm.BaseDomain)
 		return
 	}
 
@@ -204,15 +310,148 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Tenant non valido o non disponibile", http.StatusNotFound)
 		return
 	}
+
+	// Enforce subscription status while ALWAYS allowing backup download (zero lock-in!)
+	tm.mu.RLock()
+	rec, hasRec := tm.records[slug]
+	tm.mu.RUnlock()
+	if hasRec {
+		st := rec.EffectiveStatus(time.Now().UTC())
+		if (st == "expired" || st == "suspended") &&
+			r.Method != http.MethodGet && r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = w.Write([]byte(`{"error":"Abbonamento Cloud scaduto o sospeso. Puoi comunque scaricare il backup completo dei tuoi dati in qualsiasi momento."}`))
+			return
+		}
+	}
+
 	th.handler.ServeHTTP(w, r)
 }
 
 func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	// Public self-service SaaS signup (30-day free trial, no credit card)
+	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/signup" {
+		if !tm.allowSignup(r.RemoteAddr) {
+			http.Error(w, `{"error":"Troppe richieste, riprova più tardi"}`, http.StatusTooManyRequests)
+			return
+		}
+		var req struct {
+			Slug       string `json:"slug"`
+			ClubName   string `json:"club_name"`
+			OwnerEmail string `json:"owner_email"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
+			http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+			return
+		}
+		slug := strings.ToLower(strings.TrimSpace(req.Slug))
+		if !validSlugRe.MatchString(slug) {
+			http.Error(w, `{"error":"Sottodominio non valido (usa 3-40 caratteri: lettere minuscole, numeri e trattini)"}`, http.StatusBadRequest)
+			return
+		}
+		tm.mu.RLock()
+		_, exists := tm.records[slug]
+		tm.mu.RUnlock()
+		if exists {
+			http.Error(w, `{"error":"Questo sottodominio è già in uso"}`, http.StatusConflict)
+			return
+		}
+		if _, err := tm.getOrOpen(slug); err != nil {
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+			return
+		}
+		now := time.Now().UTC()
+		rec := TenantRecord{
+			Slug:           slug,
+			ClubName:       strings.TrimSpace(req.ClubName),
+			OwnerEmail:     strings.ToLower(strings.TrimSpace(req.OwnerEmail)),
+			Plan:           "saas_trial",
+			CreatedAt:      now,
+			TrialExpiresAt: now.AddDate(0, 0, DefaultSaaSTrialDays),
+		}
+		tm.mu.Lock()
+		tm.records[slug] = rec
+		_ = tm.saveRecordsLocked()
+		tm.mu.Unlock()
+
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"slug":             slug,
+			"url":              fmt.Sprintf("https://%s.%s", slug, tm.BaseDomain),
+			"status":           "trial",
+			"trial_expires_at": rec.TrialExpiresAt.Format(time.RFC3339),
+		})
+		return
+	}
+
+	// Billing webhook (HMAC-SHA256 signed, same format as miaasd-relay)
+	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/billing/webhook" {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if tm.WebhookSecret != "" {
+			mac := hmac.New(sha256.New, []byte(tm.WebhookSecret))
+			mac.Write(body)
+			expected := hex.EncodeToString(mac.Sum(nil))
+			got := strings.TrimPrefix(r.Header.Get("X-Cloud-Signature"), "sha256=")
+			if got == "" {
+				got = strings.TrimPrefix(r.Header.Get("X-Relay-Signature"), "sha256=")
+			}
+			if !hmac.Equal([]byte(expected), []byte(got)) {
+				http.Error(w, `{"error":"invalid signature"}`, http.StatusUnauthorized)
+				return
+			}
+		}
+		var payload struct {
+			Slug   string `json:"slug"`
+			Action string `json:"action"` // activate | renew | suspend | unsuspend
+			Plan   string `json:"plan"`
+			Days   int    `json:"days"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+			return
+		}
+		tm.mu.Lock()
+		rec, ok := tm.records[payload.Slug]
+		if !ok {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"tenant not found"}`, http.StatusNotFound)
+			return
+		}
+		now := time.Now().UTC()
+		switch payload.Action {
+		case "activate", "renew":
+			if payload.Days <= 0 {
+				payload.Days = 30
+			}
+			base := now
+			if rec.PaidUntil.After(base) {
+				base = rec.PaidUntil
+			}
+			rec.PaidUntil = base.AddDate(0, 0, payload.Days)
+			if payload.Plan != "" {
+				rec.Plan = payload.Plan
+			}
+			rec.Suspended = false
+		case "suspend":
+			rec.Suspended = true
+		case "unsuspend":
+			rec.Suspended = false
+		}
+		tm.records[payload.Slug] = rec
+		_ = tm.saveRecordsLocked()
+		tm.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "status": rec.EffectiveStatus(now)})
+		return
+	}
+
+	// Admin-authenticated control plane endpoints
 	if tm.AdminToken != "" && r.Header.Get("Authorization") != "Bearer "+tm.AdminToken {
 		http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/cloud/tenants":
@@ -264,7 +503,7 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 	case r.Method == http.MethodPost && r.URL.Path == "/api/cloud/billing/checkout":
 		var req struct {
 			Slug string `json:"slug"`
-			Plan string `json:"plan"` // bridge | cloud
+			Plan string `json:"plan"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -274,10 +513,30 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			"checkout_url":   fmt.Sprintf("https://%s/billing/checkout?slug=%s&plan=%s", tm.BaseDomain, req.Slug, req.Plan),
 		})
 
-	case r.Method == http.MethodPost && r.URL.Path == "/api/cloud/billing/webhook":
-		_ = json.NewEncoder(w).Encode(map[string]string{"received": "true"})
-
 	default:
 		http.NotFound(w, r)
 	}
 }
+
+const saasSignupHTML = `<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MiaASD Cloud — Crea la tua ASD in 30 secondi</title>
+<style>body{font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;max-width:420px;width:100%%;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+h1{font-size:22px;margin:0 0 6px}p{font-size:14px;color:#475569;margin:0 0 20px}
+input,button{width:100%%;box-sizing:border-box;padding:10px 12px;border-radius:8px;font-size:14px;margin-bottom:12px}
+input{border:1px solid #cbd5e1}button{background:#059669;color:#fff;border:0;font-weight:600;cursor:pointer}
+.msg{font-size:13px;padding:10px;border-radius:8px;display:none}</style></head>
+<body><div class="card"><h1>MiaASD Cloud (SaaS)</h1>
+<p>Prova gratuita 30 giorni senza carta di credito. Backup scaricabile in 1 click, zero lock-in.</p>
+<form id="f"><input required id="club" placeholder="Nome della tua ASD/SSD">
+<input required id="slug" placeholder="Sottodominio (es. volley-firenze)" pattern="[a-z0-9-]{3,40}">
+<input required type="email" id="email" placeholder="Email segreteria">
+<button type="submit">Crea spazio Cloud (.%s)</button></form>
+<div id="msg" class="msg"></div></div>
+<script>document.getElementById('f').onsubmit=async e=>{e.preventDefault();const m=document.getElementById('msg');
+const r=await fetch('/api/cloud/signup',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({club_name:club.value,slug:slug.value.toLowerCase(),owner_email:email.value})});
+const d=await r.json();m.style.display='block';
+if(r.ok){m.style.background='#ecfdf5';m.style.color='#065f46';m.innerHTML='Pronto! Apri <a href="'+d.url+'">'+d.url+'</a>';}
+else{m.style.background='#fef2f2';m.style.color='#991b1b';m.textContent=d.error||'Errore';}}</script></body></html>`

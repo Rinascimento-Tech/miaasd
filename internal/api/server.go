@@ -163,6 +163,7 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("POST /api/notifications/run-now", s.requireRole(s.handleRunNotificationsNow, "admin"))
 	mux.Handle("GET /api/bridge/settings", s.requireRole(s.handleGetBridgeSettings, "admin"))
 	mux.Handle("PUT /api/bridge/settings", s.requireRole(s.handleUpdateBridgeSettings, "admin"))
+	mux.Handle("POST /api/bridge/start-trial", s.requireRole(s.handleStartBridgeTrial, "admin"))
 
 	// Document Templates (#12), Custom Fields & Renewal/Archive (#19), Membership Cards (#20)
 	mux.Handle("GET /api/doc-templates", s.requireRole(s.handleListDocTemplates, "admin", "secretary"))

@@ -1,42 +1,55 @@
 package bridge
 
 import (
-	"net"
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestBridgeEndToEndTunnel(t *testing.T) {
-	relay := NewRelayServer("miaasd.it", func(slug, token string) bool {
-		return slug == "volley" && token == "secret-pair"
-	})
-
-	tln, err := net.Listen("tcp", "127.0.0.1:0")
+func TestBridgeUpgradeTrialAndWebhook(t *testing.T) {
+	st, err := NewAccountStore(filepath.Join(t.TempDir(), "accounts.json"))
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatalf("NewAccountStore: %v", err)
 	}
-	defer tln.Close()
-	go func() {
-		for {
-			c, err := tln.Accept()
-			if err != nil {
-				return
-			}
-			go relay.HandleTunnelConn(c)
-		}
-	}()
+	relay := NewRelayServer(RelayConfig{
+		BaseDomain:    "relay.miaasd.it",
+		WebhookSecret: "whsec-test",
+	}, st)
+	ts := httptest.NewServer(relay)
+	defer ts.Close()
 
+	// 1. Self-service 30-day trial creation (no credit card)
+	resp, err := http.Post(ts.URL+"/api/v1/trials", "application/json", bytes.NewBufferString(`{"slug":"volley-mi"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create trial failed: err=%v status=%v", err, resp)
+	}
+	var tr struct {
+		Slug      string `json:"slug"`
+		Token     string `json:"token"`
+		PublicURL string `json:"public_url"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&tr)
+	resp.Body.Close()
+	if tr.Slug != "volley-mi" || tr.Token == "" || tr.PublicURL != "https://volley-mi.relay.miaasd.it" {
+		t.Fatalf("unexpected trial: %+v", tr)
+	}
+
+	// 2. Connect embedded bridge client over HTTP/1.1 Upgrade (same port as HTTPS 443)
 	localApp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Local", "yes")
-		_, _ = w.Write([]byte("hello-from-club:" + r.URL.Path))
+		_, _ = w.Write([]byte("hello-club:" + r.URL.Path))
 	})
 	client := NewClient(localApp)
-	client.Configure(true, tln.Addr().String(), "volley", "secret-pair", "miaasd.it")
+	client.Configure(true, ts.URL, tr.Slug, tr.Token, "relay.miaasd.it")
 	defer client.Stop()
 
-	// Wait until connected
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if client.Status().State == "connected" {
@@ -44,15 +57,43 @@ func TestBridgeEndToEndTunnel(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if st := client.Status(); st.State != "connected" || st.PublicURL != "https://volley.miaasd.it" {
-		t.Fatalf("bridge not connected: %+v", st)
+	if client.Status().State != "connected" {
+		t.Fatalf("bridge failed to connect: %+v", client.Status())
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "http://volley.miaasd.it/api/health", nil)
-	req.Host = "volley.miaasd.it"
+	// 3. Proxy request through <slug>.relay.miaasd.it
+	req := httptest.NewRequest(http.MethodGet, "http://volley-mi.relay.miaasd.it/api/health", nil)
+	req.Host = "volley-mi.relay.miaasd.it"
 	rec := httptest.NewRecorder()
 	relay.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || rec.Body.String() != "hello-from-club:/api/health" || rec.Header().Get("X-Local") != "yes" {
-		t.Fatalf("unexpected tunnel response: code=%d body=%q", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || rec.Body.String() != "hello-club:/api/health" {
+		t.Fatalf("proxy failed: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// 4. HMAC-signed billing webhook activates paid period
+	whBody := []byte(`{"slug":"volley-mi","action":"activate","days":365}`)
+	mac := hmac.New(sha256.New, []byte("whsec-test"))
+	mac.Write(whBody)
+	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	whReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/webhooks/billing", bytes.NewReader(whBody))
+	whReq.Header.Set("X-Relay-Signature", sig)
+	whResp, err := http.DefaultClient.Do(whReq)
+	if err != nil || whResp.StatusCode != http.StatusOK {
+		t.Fatalf("billing webhook failed: err=%v status=%v", err, whResp)
+	}
+	whResp.Body.Close()
+
+	// Verify /api/v1/status reports active + connected
+	stReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/status", nil)
+	stReq.Header.Set("Authorization", "Bearer "+tr.Token)
+	stResp, _ := http.DefaultClient.Do(stReq)
+	var stBody struct {
+		Status    string `json:"status"`
+		Connected bool   `json:"connected"`
+	}
+	_ = json.NewDecoder(stResp.Body).Decode(&stBody)
+	stResp.Body.Close()
+	if stBody.Status != "active" || !stBody.Connected {
+		t.Fatalf("expected active+connected, got %+v", stBody)
 	}
 }

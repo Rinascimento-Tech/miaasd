@@ -77,4 +77,27 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	if st.NeedsSetup {
 		t.Fatalf("expected imported tenant to have needs_setup=false")
 	}
+
+	// Self-service SaaS signup (30-day trial without admin token)
+	signupReq := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewBufferString(`{"club_name":"ASD Nuova","slug":"asd-nuova","owner_email":"info@nuova.it"}`))
+	signupRec := httptest.NewRecorder()
+	tm.ServeHTTP(signupRec, signupReq)
+	if signupRec.Code != http.StatusCreated {
+		t.Fatalf("saas signup = %d: %s", signupRec.Code, signupRec.Body.String())
+	}
+
+	// Suspend via billing webhook -> mutations blocked (402), GET still allowed (zero lock-in)
+	whReq := httptest.NewRequest(http.MethodPost, "/api/cloud/billing/webhook", bytes.NewBufferString(`{"slug":"asd-nuova","action":"suspend"}`))
+	whRec := httptest.NewRecorder()
+	tm.ServeHTTP(whRec, whReq)
+	if whRec.Code != http.StatusOK {
+		t.Fatalf("suspend webhook = %d", whRec.Code)
+	}
+	mutReq := httptest.NewRequest(http.MethodPost, "http://asd-nuova.miaasd.it/api/groups", bytes.NewBufferString(`{"name":"Test"}`))
+	mutReq.Host = "asd-nuova.miaasd.it"
+	mutRec := httptest.NewRecorder()
+	tm.ServeHTTP(mutRec, mutReq)
+	if mutRec.Code != http.StatusPaymentRequired {
+		t.Fatalf("expected 402 for suspended tenant mutation, got %d", mutRec.Code)
+	}
 }

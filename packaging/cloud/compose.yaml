@@ -1,0 +1,55 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - miaasd-cloud
+      - miaasd-relay
+
+  miaasd-cloud:
+    build:
+      context: ../..
+      dockerfile: packaging/cloud/Dockerfile
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      MIAASD_MODE: cloud
+      MIAASD_ADDR: ":8080"
+      MIAASD_DB: /var/lib/miaasd/miaasd.db
+      MIAASD_CLOUD_DOMAIN: ${MIAASD_CLOUD_DOMAIN:-miaasd.it}
+      MIAASD_CLOUD_ADMIN_TOKEN: ${MIAASD_CLOUD_ADMIN_TOKEN}
+      CLOUD_WEBHOOK_SECRET: ${CLOUD_WEBHOOK_SECRET}
+      MIAASD_STORAGE_DRIVER: ${MIAASD_STORAGE_DRIVER:-local}
+      MIAASD_S3_ENDPOINT: ${MIAASD_S3_ENDPOINT:-}
+      MIAASD_S3_BUCKET: ${MIAASD_S3_BUCKET:-}
+      MIAASD_S3_REGION: ${MIAASD_S3_REGION:-auto}
+      MIAASD_S3_ACCESS_KEY: ${MIAASD_S3_ACCESS_KEY:-}
+      MIAASD_S3_SECRET_KEY: ${MIAASD_S3_SECRET_KEY:-}
+    volumes:
+      - ./data/cloud:/var/lib/miaasd
+
+  miaasd-relay:
+    build:
+      context: ../..
+      dockerfile: packaging/relay/Dockerfile
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      RELAY_LISTEN: ":8443"
+      RELAY_BASE_DOMAIN: ${RELAY_BASE_DOMAIN:-relay.miaasd.it}
+      RELAY_DATA_FILE: /var/lib/miaasd-relay/accounts.json
+      RELAY_WEBHOOK_SECRET: ${RELAY_WEBHOOK_SECRET}
+    volumes:
+      - ./data/relay:/var/lib/miaasd-relay
+
+volumes:
+  caddy_data:
+  caddy_config:
