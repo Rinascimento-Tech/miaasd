@@ -16,6 +16,7 @@ import (
 
 	"github.com/baldarn/miaasd/internal/api"
 	"github.com/baldarn/miaasd/internal/db"
+	"github.com/baldarn/miaasd/internal/notify"
 	"github.com/baldarn/miaasd/internal/storage"
 	"github.com/baldarn/miaasd/internal/web"
 )
@@ -93,6 +94,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	notify.StartScheduler(ctx, conn)
 
 	go func() {
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {

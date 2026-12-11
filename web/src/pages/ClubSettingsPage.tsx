@@ -1,6 +1,25 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Download, Plus, CheckCircle2, Upload, Trash2, X } from 'lucide-react'
+import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play } from 'lucide-react'
 import { apiFetch, uploadAttachment, type Club, type Season } from '../lib/api'
+
+interface NotifySettings {
+  enabled: boolean
+  provider: 'smtp' | 'relay'
+  smtp_host: string
+  smtp_port: number
+  smtp_user: string
+  smtp_password: string
+  from_name: string
+  from_email: string
+  relay_url: string
+  relay_token: string
+  medical_lead_days: string
+  fee_overdue_days: string
+  medical_subject: string
+  medical_body: string
+  fee_subject: string
+  fee_body: string
+}
 
 export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => void }) {
   const [club, setClub] = useState<Club | null>(null)
@@ -12,10 +31,13 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
   const [saved, setSaved] = useState(false)
   const [uploadError, setUploadError] = useState('')
   const [uploading, setUploading] = useState<'logo' | 'signature' | null>(null)
+  const [notif, setNotif] = useState<NotifySettings | null>(null)
+  const [notifMsg, setNotifMsg] = useState('')
 
   function load() {
     apiFetch<Club>('/api/club').then(setClub).catch(() => {})
     apiFetch<Season[]>('/api/seasons').then(setSeasons).catch(() => {})
+    apiFetch<NotifySettings>('/api/notifications/settings').then(setNotif).catch(() => {})
   }
 
   useEffect(load, [])
@@ -96,6 +118,26 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
     await apiFetch(`/api/seasons/${id}/activate`, { method: 'POST' })
     load()
     onSeasonChanged()
+  }
+
+  async function saveNotif(e: FormEvent) {
+    e.preventDefault()
+    if (!notif) return
+    await apiFetch('/api/notifications/settings', { method: 'PUT', body: JSON.stringify(notif) })
+    setNotifMsg('Impostazioni email salvate')
+    setTimeout(() => setNotifMsg(''), 3000)
+  }
+
+  async function runNotifCheck(dryRun: boolean) {
+    const res = await apiFetch<{ medical_checked: number; fee_checked: number; sent: number; failed: number; dry_run: number }>(
+      '/api/notifications/run-now',
+      { method: 'POST', body: JSON.stringify({ dry_run: dryRun }) }
+    )
+    setNotifMsg(
+      dryRun
+        ? `Simulazione: ${res.dry_run} promemoria da inviare (visite controllate: ${res.medical_checked}, quote: ${res.fee_checked})`
+        : `Inviati: ${res.sent}, falliti: ${res.failed}`
+    )
   }
 
   if (!club) return <div className="text-sm text-slate-500">Caricamento dati società...</div>
@@ -548,6 +590,135 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
           ))}
         </div>
       </div>
+
+      {/* Automated Email Notifications (#8) */}
+      {notif && (
+        <form onSubmit={saveNotif} className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                <Mail className="w-4 h-4 text-emerald-600" /> Promemoria Email Automatici (Visite & Quote)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Controllo giornaliero automatico con SMTP personalizzato o Bridge Relay gestito
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={notif.enabled}
+                onChange={(e) => setNotif({ ...notif, enabled: e.target.checked })}
+              />
+              Attiva scheduler giornaliero
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <select
+              value={notif.provider}
+              onChange={(e) => setNotif({ ...notif, provider: e.target.value as 'smtp' | 'relay' })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="smtp">SMTP personalizzato (gratuito)</option>
+              <option value="relay">Bridge / Cloud Managed Relay</option>
+            </select>
+            <input
+              placeholder="Nome mittente"
+              value={notif.from_name}
+              onChange={(e) => setNotif({ ...notif, from_name: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              type="email"
+              placeholder="Email mittente"
+              value={notif.from_email}
+              onChange={(e) => setNotif({ ...notif, from_email: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          {notif.provider === 'smtp' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <input
+                placeholder="Host SMTP (es. smtp.aruba.it)"
+                value={notif.smtp_host}
+                onChange={(e) => setNotif({ ...notif, smtp_host: e.target.value })}
+                className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <input
+                type="number"
+                placeholder="Porta (587)"
+                value={notif.smtp_port}
+                onChange={(e) => setNotif({ ...notif, smtp_port: parseInt(e.target.value, 10) || 587 })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <input
+                placeholder="Utente SMTP"
+                value={notif.smtp_user}
+                onChange={(e) => setNotif({ ...notif, smtp_user: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <input
+                type="password"
+                placeholder="Password SMTP"
+                value={notif.smtp_password}
+                onChange={(e) => setNotif({ ...notif, smtp_password: e.target.value })}
+                className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                placeholder="URL Relay (es. https://relay.miaasd.it)"
+                value={notif.relay_url}
+                onChange={(e) => setNotif({ ...notif, relay_url: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <input
+                type="password"
+                placeholder="Token Relay"
+                value={notif.relay_token}
+                onChange={(e) => setNotif({ ...notif, relay_token: e.target.value })}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">Giorni preavviso visite (es. 30,15,7,0)</label>
+              <input
+                value={notif.medical_lead_days}
+                onChange={(e) => setNotif({ ...notif, medical_lead_days: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">Giorni ritardo quote (es. 1,7,15)</label>
+              <input
+                value={notif.fee_overdue_days}
+                onChange={(e) => setNotif({ ...notif, fee_overdue_days: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+            </div>
+          </div>
+
+          {notifMsg && <div className="text-xs text-emerald-700 bg-emerald-50 px-3 py-2 rounded-lg">{notifMsg}</div>}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium">
+              Salva impostazioni email
+            </button>
+            <button
+              type="button"
+              onClick={() => runNotifCheck(true)}
+              className="inline-flex items-center gap-1 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-xs font-medium"
+            >
+              <Play className="w-3.5 h-3.5" /> Simula controllo scadenze
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   )
 }

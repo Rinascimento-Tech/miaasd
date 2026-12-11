@@ -759,3 +759,72 @@ func TestFinanceInstallmentsAccounting730AndReports(t *testing.T) {
 		}
 	}
 }
+
+func TestEmailNotificationsSchedulerAndRelay(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+
+	var relayHits int
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		relayHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer relaySrv.Close()
+
+	srv := api.NewServer(conn, ":memory:", nil)
+	h := srv.Routes(nil)
+
+	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
+		"club_name": "ASD Mail", "season_name": "2026/27", "admin_name": "Admin", "email": "admin@mail.it", "password": "password123",
+	}, nil)
+	cookies := rec.Result().Cookies()
+
+	rec = doJSON(t, h, "PUT", "/api/notifications/settings", map[string]any{
+		"enabled":           true,
+		"provider":          "relay",
+		"relay_url":         relaySrv.URL,
+		"relay_token":       "tok-123",
+		"from_email":        "noreply@miaasd.it",
+		"medical_lead_days": "30,15,7,0",
+		"fee_overdue_days":  "1,7",
+		"medical_subject":   "Visita {{athlete_name}}",
+		"medical_body":      "Scade il {{expires_at}}",
+		"fee_subject":       "Quota {{order_title}}",
+		"fee_body":          "Importo {{amount}}",
+	}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save notif settings = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Athlete with expired medical cert & overdue order
+	rec = doJSON(t, h, "POST", "/api/athletes", map[string]any{
+		"first_name": "Giulia", "last_name": "Test", "email": "giulia@test.it", "medical_expires_at": "2025-01-01",
+	}, cookies)
+	var ath api.Athlete
+	_ = json.Unmarshal(rec.Body.Bytes(), &ath)
+
+	_ = doJSON(t, h, "POST", "/api/orders", map[string]any{
+		"athlete_id": ath.ID, "title": "Rata 1", "amount_cents": 10000, "due_date": "2025-01-10",
+	}, cookies)
+
+	rec = doJSON(t, h, "POST", "/api/notifications/run-now", map[string]bool{"dry_run": false}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run-now = %d: %s", rec.Code, rec.Body.String())
+	}
+	if relayHits != 2 {
+		t.Fatalf("expected 2 emails sent via relay (1 medical + 1 overdue fee), got %d", relayHits)
+	}
+
+	// Second run must deduplicate (0 new emails)
+	_ = doJSON(t, h, "POST", "/api/notifications/run-now", map[string]bool{"dry_run": false}, cookies)
+	if relayHits != 2 {
+		t.Fatalf("expected dedup to prevent duplicate emails, got %d", relayHits)
+	}
+}

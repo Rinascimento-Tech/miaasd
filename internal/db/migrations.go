@@ -323,6 +323,40 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
 	created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS notification_settings (
+	org_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+	enabled INTEGER NOT NULL DEFAULT 0,
+	provider TEXT NOT NULL DEFAULT 'smtp',
+	smtp_host TEXT NOT NULL DEFAULT '',
+	smtp_port INTEGER NOT NULL DEFAULT 587,
+	smtp_user TEXT NOT NULL DEFAULT '',
+	smtp_password TEXT NOT NULL DEFAULT '',
+	from_name TEXT NOT NULL DEFAULT '',
+	from_email TEXT NOT NULL DEFAULT '',
+	relay_url TEXT NOT NULL DEFAULT '',
+	relay_token TEXT NOT NULL DEFAULT '',
+	medical_lead_days TEXT NOT NULL DEFAULT '30,15,7,0',
+	fee_overdue_days TEXT NOT NULL DEFAULT '1,7,15',
+	medical_subject TEXT NOT NULL DEFAULT 'Promemoria scadenza certificato medico — {{club_name}}',
+	medical_body TEXT NOT NULL DEFAULT 'Gentile {{athlete_name}}, ti ricordiamo che il certificato medico sportivo scade il {{expires_at}}. Ti preghiamo di consegnare il rinnovo in segreteria.',
+	fee_subject TEXT NOT NULL DEFAULT 'Promemoria quota in scadenza — {{club_name}}',
+	fee_body TEXT NOT NULL DEFAULT 'Gentile {{athlete_name}}, risulta ancora aperta la quota "{{order_title}}" di {{amount}} (scadenza {{due_date}}).',
+	updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS notification_logs (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL,
+	target_id TEXT NOT NULL DEFAULT '',
+	dedup_key TEXT NOT NULL DEFAULT '',
+	recipient_email TEXT NOT NULL,
+	subject TEXT NOT NULL,
+	status TEXT NOT NULL,
+	error_msg TEXT NOT NULL DEFAULT '',
+	sent_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -336,6 +370,8 @@ CREATE INDEX IF NOT EXISTS idx_invites_org ON user_invites(org_id);
 CREATE INDEX IF NOT EXISTS idx_enroll_sub_org ON enrollment_submissions(org_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_consent_logs_athlete ON consent_logs(athlete_id);
 CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(org_id, entry_date);
+CREATE INDEX IF NOT EXISTS idx_notif_logs_org ON notification_logs(org_id, sent_at);
+CREATE INDEX IF NOT EXISTS idx_notif_logs_dedup ON notification_logs(org_id, dedup_key);
 `
 
 type columnMigration struct {

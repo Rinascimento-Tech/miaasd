@@ -145,6 +145,13 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("GET /api/attachments/{id}", s.requireAuth(s.handleGetAttachment))
 	mux.Handle("DELETE /api/attachments/{id}", s.requireRole(s.handleDeleteAttachment, "admin", "secretary"))
 
+	// Automated Email Notifications & Reminders (#8)
+	mux.Handle("GET /api/notifications/settings", s.requireRole(s.handleGetNotificationSettings, "admin"))
+	mux.Handle("PUT /api/notifications/settings", s.requireRole(s.handleUpdateNotificationSettings, "admin"))
+	mux.Handle("GET /api/notifications/logs", s.requireRole(s.handleListNotificationLogs, "admin", "secretary"))
+	mux.Handle("POST /api/notifications/test", s.requireRole(s.handleTestNotification, "admin"))
+	mux.Handle("POST /api/notifications/run-now", s.requireRole(s.handleRunNotificationsNow, "admin"))
+
 	// Embedded SPA fallback
 	if spaHandler != nil {
 		mux.Handle("/", spaHandler)
