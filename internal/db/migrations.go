@@ -402,6 +402,83 @@ CREATE TABLE IF NOT EXISTS venues (
 	created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS announcements (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	group_id TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	body TEXT NOT NULL,
+	attachment_id TEXT NOT NULL DEFAULT '',
+	created_by TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS member_magic_links (
+	token TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	athlete_id TEXT NOT NULL REFERENCES athletes(id) ON DELETE CASCADE,
+	email TEXT NOT NULL DEFAULT '',
+	expires_at TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS libro_soci (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	member_number INTEGER NOT NULL DEFAULT 0,
+	athlete_id TEXT NOT NULL DEFAULT '',
+	staff_id TEXT NOT NULL DEFAULT '',
+	full_name TEXT NOT NULL,
+	tax_code TEXT NOT NULL DEFAULT '',
+	member_type TEXT NOT NULL DEFAULT 'ordinario',
+	admitted_at TEXT NOT NULL DEFAULT '',
+	resigned_at TEXT NOT NULL DEFAULT '',
+	fee_paid INTEGER NOT NULL DEFAULT 0,
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS volunteers (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	athlete_id TEXT NOT NULL DEFAULT '',
+	staff_id TEXT NOT NULL DEFAULT '',
+	full_name TEXT NOT NULL,
+	tax_code TEXT NOT NULL DEFAULT '',
+	role_desc TEXT NOT NULL DEFAULT '',
+	started_at TEXT NOT NULL DEFAULT '',
+	ended_at TEXT NOT NULL DEFAULT '',
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assemblies (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL DEFAULT 'ordinaria',
+	title TEXT NOT NULL,
+	held_at TEXT NOT NULL,
+	location TEXT NOT NULL DEFAULT '',
+	attendees_count INTEGER NOT NULL DEFAULT 0,
+	quorum_met INTEGER NOT NULL DEFAULT 1,
+	agenda TEXT NOT NULL DEFAULT '',
+	minutes_text TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS staff_compensations (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	staff_id TEXT NOT NULL REFERENCES staff_members(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL DEFAULT 'cococo',
+	period_label TEXT NOT NULL DEFAULT '',
+	amount_cents INTEGER NOT NULL DEFAULT 0,
+	paid_at TEXT NOT NULL,
+	signed INTEGER NOT NULL DEFAULT 0,
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);

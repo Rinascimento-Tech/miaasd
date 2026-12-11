@@ -47,6 +47,8 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/public/enroll/{slug}", s.handlePublicSubmitEnrollForm)
 	mux.HandleFunc("GET /api/public/invite/{token}", s.handlePublicGetInvite)
 	mux.HandleFunc("POST /api/public/invite/{token}", s.handlePublicAcceptInvite)
+	mux.HandleFunc("GET /api/public/portal/{token}", s.handlePublicPortalOverview)
+	mux.HandleFunc("POST /api/public/portal/{token}/rsvp", s.handlePublicPortalRSVP)
 
 	// Protected routes
 	mux.Handle("GET /api/me", s.requireAuth(s.handleMe))
@@ -177,6 +179,27 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("POST /api/membership-cards", s.requireRole(s.handleCreateMembershipCard, "admin", "secretary"))
 	mux.Handle("DELETE /api/membership-cards/{id}", s.requireRole(s.handleDeleteMembershipCard, "admin", "secretary"))
 	mux.Handle("GET /api/membership-cards/export", s.requireRole(s.handleExportMembershipCards, "admin", "secretary"))
+
+	// Portal, Bacheca (#15), Governance (#16) & Staff Compensations (#17)
+	mux.Handle("GET /api/announcements", s.requireAuth(s.handleListAnnouncements))
+	mux.Handle("POST /api/announcements", s.requireRole(s.handleCreateAnnouncement, "admin", "secretary", "coach"))
+	mux.Handle("DELETE /api/announcements/{id}", s.requireRole(s.handleDeleteAnnouncement, "admin", "secretary"))
+	mux.Handle("POST /api/portal/magic-link", s.requireRole(s.handleCreatePortalMagicLink, "admin", "secretary"))
+
+	mux.Handle("GET /api/governance/libro-soci", s.requireRole(s.handleListLibroSoci, "admin", "secretary"))
+	mux.Handle("POST /api/governance/libro-soci", s.requireRole(s.handleCreateLibroSoci, "admin", "secretary"))
+	mux.Handle("POST /api/governance/libro-soci/bulk-resign", s.requireRole(s.handleBulkResignLibroSoci, "admin"))
+	mux.Handle("GET /api/governance/libro-soci/export", s.requireRole(s.handleExportLibroSoci, "admin", "secretary"))
+	mux.Handle("GET /api/governance/volunteers", s.requireRole(s.handleListVolunteers, "admin", "secretary"))
+	mux.Handle("POST /api/governance/volunteers", s.requireRole(s.handleCreateVolunteer, "admin", "secretary"))
+	mux.Handle("DELETE /api/governance/volunteers/{id}", s.requireRole(s.handleDeleteVolunteer, "admin"))
+	mux.Handle("GET /api/governance/assemblies", s.requireRole(s.handleListAssemblies, "admin", "secretary"))
+	mux.Handle("POST /api/governance/assemblies", s.requireRole(s.handleCreateAssembly, "admin"))
+
+	mux.Handle("GET /api/compensations", s.requireRole(s.handleListCompensations, "admin", "secretary"))
+	mux.Handle("POST /api/compensations", s.requireRole(s.handleCreateCompensation, "admin"))
+	mux.Handle("POST /api/compensations/{id}/toggle-signed", s.requireRole(s.handleToggleCompensationSigned, "admin"))
+	mux.Handle("DELETE /api/compensations/{id}", s.requireRole(s.handleDeleteCompensation, "admin"))
 
 	// Embedded SPA fallback
 	if spaHandler != nil {

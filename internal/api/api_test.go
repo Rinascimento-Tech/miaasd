@@ -986,3 +986,73 @@ func TestVenuesRecurringEventsAnalyticsAndQRCheckin(t *testing.T) {
 		t.Fatalf("unexpected analytics: %+v", rows)
 	}
 }
+
+func TestPortalGovernanceAndCompensations(t *testing.T) {
+	conn, err := db.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer conn.Close()
+
+	srv := api.NewServer(conn, ":memory:", nil)
+	h := srv.Routes(nil)
+
+	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
+		"club_name": "ASD Gov", "season_name": "2026/27", "admin_name": "Admin", "email": "admin@gov.it", "password": "password123",
+	}, nil)
+	cookies := rec.Result().Cookies()
+
+	// #15 Announcement + Member Magic Link + RSVP
+	rec = doJSON(t, h, "POST", "/api/athletes", map[string]any{"first_name": "Sofia", "last_name": "Conti"}, cookies)
+	var ath api.Athlete
+	_ = json.Unmarshal(rec.Body.Bytes(), &ath)
+	rec = doJSON(t, h, "POST", "/api/events", map[string]any{"title": "Gara", "starts_at": "2027-01-10T10:00"}, cookies)
+	var ev api.Event
+	_ = json.Unmarshal(rec.Body.Bytes(), &ev)
+	_ = doJSON(t, h, "POST", "/api/announcements", map[string]string{"title": "Avviso", "body": "Benvenuti"}, cookies)
+
+	rec = doJSON(t, h, "POST", "/api/portal/magic-link", map[string]string{"athlete_id": ath.ID}, cookies)
+	var ml struct{ Token string `json:"token"` }
+	_ = json.Unmarshal(rec.Body.Bytes(), &ml)
+
+	rec = doJSON(t, h, "GET", "/api/public/portal/"+ml.Token, nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Sofia Conti") {
+		t.Fatalf("portal overview = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, "POST", "/api/public/portal/"+ml.Token+"/rsvp", map[string]string{"event_id": ev.ID, "status": "present"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("portal rsvp = %d", rec.Code)
+	}
+
+	// #16 Libro Soci, Volunteers, Assemblies
+	rec = doJSON(t, h, "POST", "/api/governance/libro-soci", map[string]any{"full_name": "Sofia Conti", "member_type": "ordinario", "fee_paid": true}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("libro soci = %d", rec.Code)
+	}
+	rec = doJSON(t, h, "POST", "/api/governance/volunteers", map[string]any{"full_name": "Mario Volontario", "role_desc": "Autista"}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("volunteer = %d", rec.Code)
+	}
+	rec = doJSON(t, h, "POST", "/api/governance/assemblies", map[string]any{"title": "Assemblea Bilancio", "held_at": "2026-12-11", "attendees_count": 25, "quorum_met": true}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("assembly = %d", rec.Code)
+	}
+
+	// #17 Staff compensations with 5,000 EUR statutory threshold alert
+	rec = doJSON(t, h, "POST", "/api/staff", map[string]any{"category": "technical", "first_name": "Marco", "last_name": "Coach"}, cookies)
+	var sm api.StaffMember
+	_ = json.Unmarshal(rec.Body.Bytes(), &sm)
+
+	rec = doJSON(t, h, "POST", "/api/compensations", map[string]any{
+		"staff_id": sm.ID, "kind": "cococo", "period_label": "Anno 2026", "amount_cents": 550000, "paid_at": "2026-12-01",
+	}, cookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("compensation = %d", rec.Code)
+	}
+	rec = doJSON(t, h, "GET", "/api/compensations?year=2026", nil, cookies)
+	var comps []api.StaffCompensation
+	_ = json.Unmarshal(rec.Body.Bytes(), &comps)
+	if len(comps) != 1 || !comps[0].Threshold5kAlert || comps[0].Threshold15kAlert {
+		t.Fatalf("expected 5k alert only, got %+v", comps)
+	}
+}

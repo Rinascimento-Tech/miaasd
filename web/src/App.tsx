@@ -9,6 +9,7 @@ import {
   Building2,
   UserCog,
   FileText,
+  Megaphone,
   LogOut,
   ShieldCheck,
   Menu,
@@ -24,6 +25,7 @@ import { EnrollFormsPage, PublicEnrollPage } from './pages/EnrollPages'
 import { ClubSettingsPage } from './pages/ClubSettingsPage'
 import { StaffPage } from './pages/StaffPage'
 import { DocumentsPage } from './pages/DocumentsPage'
+import { GovernancePage, MemberPortalPage } from './pages/GovernancePage'
 
 const navItems = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin', 'secretary', 'coach'] },
@@ -33,12 +35,13 @@ const navItems = [
   { id: 'finance', label: 'Quote & Ricevute', icon: Wallet, roles: ['admin', 'secretary'] },
   { id: 'documents', label: 'Moduli & Tesseramenti', icon: FileText, roles: ['admin', 'secretary'] },
   { id: 'calendar', label: 'Calendario & Presenze', icon: Calendar, roles: ['admin', 'secretary', 'coach'] },
+  { id: 'governance', label: 'Bacheca & Governance', icon: Megaphone, roles: ['admin', 'secretary'] },
   { id: 'staff', label: 'Staff & Utenti', icon: UserCog, roles: ['admin', 'secretary'] },
   { id: 'club', label: 'Società & Backup', icon: Building2, roles: ['admin'] },
 ]
 
 export default function App() {
-  // Public routes (/enroll/<slug>, /invite/<token>) work without login
+  // Public routes (/enroll/<slug>, /invite/<token>, /portal/<token>) work without login
   const path = window.location.pathname
   if (path.startsWith('/enroll/')) {
     const slug = path.replace('/enroll/', '').split('/')[0]
@@ -47,6 +50,10 @@ export default function App() {
   if (path.startsWith('/invite/')) {
     const token = path.replace('/invite/', '').split('/')[0]
     return <AcceptInvitePage token={token} />
+  }
+  if (path.startsWith('/portal/')) {
+    const token = path.replace('/portal/', '').split('/')[0]
+    return <MemberPortalPage token={token} />
   }
 
   const [loading, setLoading] = useState(true)
@@ -169,6 +176,7 @@ export default function App() {
           {tab === 'finance' && <FinancePage />}
           {tab === 'documents' && <DocumentsPage onSeasonRenewed={bootstrap} />}
           {tab === 'calendar' && <CalendarPage />}
+          {tab === 'governance' && <GovernancePage />}
           {tab === 'staff' && <StaffPage currentUserRole={me.user.role} />}
           {tab === 'club' && <ClubSettingsPage onSeasonChanged={bootstrap} />}
         </main>
