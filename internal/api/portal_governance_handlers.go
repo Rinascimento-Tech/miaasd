@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/auth"
-	"github.com/baldarn/miaasd/internal/tabular"
+	"github.com/Rinascimento-Tech/miaasd/internal/auth"
+	"github.com/Rinascimento-Tech/miaasd/internal/tabular"
 )
 
 // --- #15: Club Announcements (Bacheca) & Member/Parent PWA Portal ---

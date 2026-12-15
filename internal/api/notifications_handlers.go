@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/baldarn/miaasd/internal/notify"
+	"github.com/Rinascimento-Tech/miaasd/internal/notify"
 )
 
 func (s *Server) handleGetNotificationSettings(w http.ResponseWriter, r *http.Request) {

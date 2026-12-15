@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/bridge"
+	"github.com/Rinascimento-Tech/miaasd/internal/bridge"
 )
 
 func envOr(k, def string) string {

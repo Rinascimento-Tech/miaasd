@@ -1,4 +1,4 @@
-module github.com/baldarn/miaasd
+module github.com/Rinascimento-Tech/miaasd
 
 go 1.26.0
 

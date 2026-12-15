@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/auth"
+	"github.com/Rinascimento-Tech/miaasd/internal/auth"
 )
 
 type StaffMember struct {

@@ -15,14 +15,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/api"
-	"github.com/baldarn/miaasd/internal/bridge"
-	"github.com/baldarn/miaasd/internal/cloud"
-	"github.com/baldarn/miaasd/internal/db"
-	"github.com/baldarn/miaasd/internal/desktop"
-	"github.com/baldarn/miaasd/internal/notify"
-	"github.com/baldarn/miaasd/internal/storage"
-	"github.com/baldarn/miaasd/internal/web"
+	"github.com/Rinascimento-Tech/miaasd/internal/api"
+	"github.com/Rinascimento-Tech/miaasd/internal/bridge"
+	"github.com/Rinascimento-Tech/miaasd/internal/cloud"
+	"github.com/Rinascimento-Tech/miaasd/internal/db"
+	"github.com/Rinascimento-Tech/miaasd/internal/desktop"
+	"github.com/Rinascimento-Tech/miaasd/internal/notify"
+	"github.com/Rinascimento-Tech/miaasd/internal/storage"
+	"github.com/Rinascimento-Tech/miaasd/internal/web"
 )
 
 func envOr(key, fallback string) string {

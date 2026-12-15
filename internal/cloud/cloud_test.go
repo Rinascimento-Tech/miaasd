@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/db"
+	"github.com/Rinascimento-Tech/miaasd/internal/db"
 )
 
 func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {

@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/auth"
-	"github.com/baldarn/miaasd/internal/bridge"
-	"github.com/baldarn/miaasd/internal/storage"
+	"github.com/Rinascimento-Tech/miaasd/internal/auth"
+	"github.com/Rinascimento-Tech/miaasd/internal/bridge"
+	"github.com/Rinascimento-Tech/miaasd/internal/storage"
 	"github.com/google/uuid"
 )
 

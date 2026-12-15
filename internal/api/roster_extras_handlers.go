@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/tabular"
+	"github.com/Rinascimento-Tech/miaasd/internal/tabular"
 )
 
 // --- #12: Template-based Document Generator for Italian ASD Forms ---

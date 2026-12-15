@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/auth"
-	"github.com/baldarn/miaasd/internal/tabular"
+	"github.com/Rinascimento-Tech/miaasd/internal/auth"
+	"github.com/Rinascimento-Tech/miaasd/internal/tabular"
 )
 
 // --- #13: Venues & Spaces Management ---

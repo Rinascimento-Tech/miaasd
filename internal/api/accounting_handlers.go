@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/tabular"
+	"github.com/Rinascimento-Tech/miaasd/internal/tabular"
 )
 
 // Standard Italian ASD/ETS cash-basis accounting categories (DM 5 marzo 2020)

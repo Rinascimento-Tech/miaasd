@@ -21,10 +21,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/api"
-	"github.com/baldarn/miaasd/internal/auth"
-	"github.com/baldarn/miaasd/internal/db"
-	"github.com/baldarn/miaasd/internal/storage"
+	"github.com/Rinascimento-Tech/miaasd/internal/api"
+	"github.com/Rinascimento-Tech/miaasd/internal/auth"
+	"github.com/Rinascimento-Tech/miaasd/internal/db"
+	"github.com/Rinascimento-Tech/miaasd/internal/storage"
 )
 
 var validSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$`)

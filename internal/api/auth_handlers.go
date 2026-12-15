@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/baldarn/miaasd/internal/auth"
+	"github.com/Rinascimento-Tech/miaasd/internal/auth"
 )
 
 func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {

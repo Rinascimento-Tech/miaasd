@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/baldarn/miaasd/internal/auth"
-	"github.com/baldarn/miaasd/internal/storage"
+	"github.com/Rinascimento-Tech/miaasd/internal/auth"
+	"github.com/Rinascimento-Tech/miaasd/internal/storage"
 )
 
 const maxUploadBytes = 10 << 20 // 10 MiB

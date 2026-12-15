@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/baldarn/miaasd/internal/tabular"
+	"github.com/Rinascimento-Tech/miaasd/internal/tabular"
 )
 
 var athleteImportAliases = map[string][]string{
