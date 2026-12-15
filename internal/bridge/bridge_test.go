@@ -70,6 +70,15 @@ func TestBridgeUpgradeTrialAndWebhook(t *testing.T) {
 		t.Fatalf("proxy failed: code=%d body=%q", rec.Code, rec.Body.String())
 	}
 
+	// 3b. Proxy request with encoded space must NOT panic client
+	reqSpace := httptest.NewRequest(http.MethodGet, "http://volley-mi.relay.miaasd.it/api/foo%20bar", nil)
+	reqSpace.Host = "volley-mi.relay.miaasd.it"
+	recSpace := httptest.NewRecorder()
+	relay.ServeHTTP(recSpace, reqSpace)
+	if recSpace.Code != http.StatusOK || recSpace.Body.String() != "hello-club:/api/foo bar" {
+		t.Fatalf("proxy encoded space failed: code=%d body=%q", recSpace.Code, recSpace.Body.String())
+	}
+
 	// 4. HMAC-signed billing webhook activates paid period
 	whBody := []byte(`{"slug":"volley-mi","action":"activate","days":365}`)
 	mac := hmac.New(sha256.New, []byte("whsec-test"))

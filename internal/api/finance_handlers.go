@@ -170,13 +170,28 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteOrder(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	id := r.PathValue("id")
-	res, err := s.DB.Exec(`DELETE FROM orders WHERE id = ? AND org_id = ?`, id, p.OrgID)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore eliminazione quota")
+		return
+	}
+	defer tx.Rollback()
+
+	_, _ = tx.Exec(`
+		DELETE FROM ledger_entries
+		WHERE org_id = ? AND transaction_id IN (SELECT id FROM transactions WHERE order_id = ? AND org_id = ?)
+	`, p.OrgID, id, p.OrgID)
+	res, err := tx.Exec(`DELETE FROM orders WHERE id = ? AND org_id = ?`, id, p.OrgID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore eliminazione quota")
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		writeError(w, http.StatusNotFound, "Quota non trovata")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore conferma eliminazione quota")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -228,11 +243,18 @@ func (s *Server) handleRecordPayment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	receiptNum := s.nextReceiptNumber(p.OrgID, req.PaidAt)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore avvio transazione")
+		return
+	}
+	defer tx.Rollback()
+
+	receiptNum := s.nextReceiptNumberQ(tx, p.OrgID, req.PaidAt)
 
 	id := newID()
 	now := nowISO()
-	_, err := s.DB.Exec(`
+	_, err = tx.Exec(`
 		INSERT INTO transactions (id, org_id, order_id, amount_cents, method, paid_at, receipt_number, wallet_id, deductible_730, notes, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, p.OrgID, orderID, req.AmountCents, req.Method, req.PaidAt, receiptNum, cleanStr(req.WalletID), ded, cleanStr(req.Notes), now)
@@ -244,15 +266,22 @@ func (s *Server) handleRecordPayment(w http.ResponseWriter, r *http.Request) {
 	// Mirror payment into ledger_entries for Prima Nota / Estratto Conto / Rendiconto
 	walletID := cleanStr(req.WalletID)
 	if walletID == "" {
-		_ = s.DB.QueryRow(`SELECT id FROM wallets WHERE org_id = ? ORDER BY created_at ASC LIMIT 1`, p.OrgID).Scan(&walletID)
+		_ = tx.QueryRow(`SELECT id FROM wallets WHERE org_id = ? ORDER BY created_at ASC LIMIT 1`, p.OrgID).Scan(&walletID)
 	}
-	_, _ = s.DB.Exec(`
+	if _, err := tx.Exec(`
 		INSERT INTO ledger_entries (
 			id, org_id, wallet_id, transfer_wallet_id, partner_id, transaction_id,
 			entry_type, category, description, amount_cents, vat_rate, vat_cents,
 			entry_date, method, receipt_number, deductible_730, notes, created_at
 		) VALUES (?, ?, ?, '', '', ?, 'income', 'A.01', ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
-	`, newID(), p.OrgID, walletID, id, orderTitle+" — "+athleteName, req.AmountCents, req.PaidAt, req.Method, receiptNum, ded, cleanStr(req.Notes), now)
+	`, newID(), p.OrgID, walletID, id, orderTitle+" — "+athleteName, req.AmountCents, req.PaidAt, req.Method, receiptNum, ded, cleanStr(req.Notes), now); err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore registrazione prima nota")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore conferma pagamento")
+		return
+	}
 
 	writeJSON(w, http.StatusCreated, Transaction{
 		ID:            id,

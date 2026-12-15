@@ -118,13 +118,20 @@ func Send(ctx context.Context, cfg Settings, to, subject, body string) error {
 	if port <= 0 {
 		port = 587
 	}
-	from := strings.TrimSpace(cfg.FromEmail)
-	if from == "" {
-		from = cfg.SMTPUser
+	sanitizeHeader := func(s string) string {
+		s = strings.ReplaceAll(s, "\r", " ")
+		s = strings.ReplaceAll(s, "\n", " ")
+		return strings.TrimSpace(s)
 	}
+	from := sanitizeHeader(cfg.FromEmail)
+	if from == "" {
+		from = sanitizeHeader(cfg.SMTPUser)
+	}
+	to = sanitizeHeader(to)
+	subject = sanitizeHeader(subject)
 	fromHeader := from
-	if cfg.FromName != "" {
-		fromHeader = fmt.Sprintf("%s <%s>", cfg.FromName, from)
+	if cleanName := sanitizeHeader(cfg.FromName); cleanName != "" {
+		fromHeader = fmt.Sprintf("%s <%s>", cleanName, from)
 	}
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n",
 		fromHeader, to, subject, body)
@@ -253,7 +260,7 @@ func RunDailyCheck(ctx context.Context, db *sql.DB, orgID string, dryRun bool) (
 		}
 		dedupKey := fmt.Sprintf("med:%s:%d", mc.certID, matchedThreshold)
 		var already int
-		_ = db.QueryRow(`SELECT COUNT(*) FROM notification_logs WHERE org_id = ? AND dedup_key = ? AND status IN ('sent','dry_run')`, orgID, dedupKey).Scan(&already)
+		_ = db.QueryRow(`SELECT COUNT(*) FROM notification_logs WHERE org_id = ? AND dedup_key = ? AND status = 'sent'`, orgID, dedupKey).Scan(&already)
 		if already > 0 {
 			continue
 		}
@@ -336,7 +343,7 @@ func RunDailyCheck(ctx context.Context, db *sql.DB, orgID string, dryRun bool) (
 		}
 		dedupKey := fmt.Sprintf("fee:%s:%d", fc.orderID, matched)
 		var already int
-		_ = db.QueryRow(`SELECT COUNT(*) FROM notification_logs WHERE org_id = ? AND dedup_key = ? AND status IN ('sent','dry_run')`, orgID, dedupKey).Scan(&already)
+		_ = db.QueryRow(`SELECT COUNT(*) FROM notification_logs WHERE org_id = ? AND dedup_key = ? AND status = 'sent'`, orgID, dedupKey).Scan(&already)
 		if already > 0 {
 			continue
 		}

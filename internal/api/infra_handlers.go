@@ -3,11 +3,47 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
+
+func validatePublicRelayURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("URL relay non valido")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("schema URL relay non consentito")
+	}
+	host := u.Hostname()
+	if host == "" || strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".local") {
+		return errors.New("host relay non consentito")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivateOrLoopbackIP(ip) {
+			return errors.New("indirizzo IP relay privato o loopback non consentito")
+		}
+		return nil
+	}
+	ips, err := net.LookupIP(host)
+	if err == nil {
+		for _, ip := range ips {
+			if isPrivateOrLoopbackIP(ip) {
+				return errors.New("host relay risolve a un indirizzo privato non consentito")
+			}
+		}
+	}
+	return nil
+}
+
+func isPrivateOrLoopbackIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+}
 
 func normalizeRelayURL(raw string) string {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
@@ -50,7 +86,8 @@ func (s *Server) handleGetBridgeSettings(w http.ResponseWriter, r *http.Request)
 		"enabled":    en == 1,
 		"relay_url":  relayURL,
 		"slug":       slug,
-		"token":      token,
+		"token":      "",
+		"has_token":  token != "",
 		"domain":     domain,
 		"state":      state,
 		"public_url": publicURL,
@@ -77,10 +114,20 @@ func (s *Server) handleUpdateBridgeSettings(w http.ResponseWriter, r *http.Reque
 		relayURL = req.RelayAddr
 	}
 	relayURL = normalizeRelayURL(relayURL)
+	if !s.AllowLocalRelay {
+		if err := validatePublicRelayURL(relayURL); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if cleanStr(req.Domain) == "" {
 		req.Domain = "relay.miaasd.it"
 	}
 	slug := slugify(req.Slug)
+	token := cleanStr(req.Token)
+	if token == "" {
+		_ = s.DB.QueryRow(`SELECT bridge_token FROM organizations WHERE id = ?`, p.OrgID).Scan(&token)
+	}
 	en := 0
 	if req.Enabled {
 		en = 1
@@ -89,13 +136,13 @@ func (s *Server) handleUpdateBridgeSettings(w http.ResponseWriter, r *http.Reque
 		UPDATE organizations
 		SET bridge_enabled = ?, bridge_relay_addr = ?, bridge_slug = ?, bridge_token = ?, bridge_domain = ?
 		WHERE id = ?
-	`, en, relayURL, slug, cleanStr(req.Token), cleanStr(req.Domain), p.OrgID)
+	`, en, relayURL, slug, token, cleanStr(req.Domain), p.OrgID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore salvataggio bridge")
 		return
 	}
 	if s.Bridge != nil {
-		s.Bridge.Configure(req.Enabled, relayURL, slug, cleanStr(req.Token), cleanStr(req.Domain))
+		s.Bridge.Configure(req.Enabled, relayURL, slug, token, cleanStr(req.Domain))
 	}
 	s.handleGetBridgeSettings(w, r)
 }
@@ -109,6 +156,12 @@ func (s *Server) handleStartBridgeTrial(w http.ResponseWriter, r *http.Request) 
 	}
 	_ = decodeJSON(r, &req)
 	relayURL := normalizeRelayURL(req.RelayURL)
+	if !s.AllowLocalRelay {
+		if err := validatePublicRelayURL(relayURL); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 
 	if cleanStr(req.Slug) == "" {
 		var name string
@@ -120,13 +173,13 @@ func (s *Server) handleStartBridgeTrial(w http.ResponseWriter, r *http.Request) 
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Post(relayURL+"/api/v1/trials", "application/json", bytes.NewReader(payload))
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "Impossibile contattare il relay: "+err.Error())
+		writeError(w, http.StatusBadGateway, "Impossibile contattare il relay")
 		return
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		writeError(w, http.StatusBadGateway, "Relay ha rifiutato la prova: "+strings.TrimSpace(string(body)))
+		writeError(w, http.StatusBadGateway, "Relay ha rifiutato la prova")
 		return
 	}
 

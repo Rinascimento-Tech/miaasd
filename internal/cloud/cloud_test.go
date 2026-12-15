@@ -2,6 +2,9 @@ package cloud
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -86,9 +89,32 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 		t.Fatalf("saas signup = %d: %s", signupRec.Code, signupRec.Body.String())
 	}
 
-	// Suspend via billing webhook -> mutations blocked (402), GET still allowed (zero lock-in)
-	whReq := httptest.NewRequest(http.MethodPost, "/api/cloud/billing/webhook", bytes.NewBufferString(`{"slug":"asd-nuova","action":"suspend"}`))
+	// Unknown subdomain must return 404 without auto-provisioning a DB
+	unkReq := httptest.NewRequest(http.MethodGet, "http://non-esiste.miaasd.it/api/status", nil)
+	unkReq.Host = "non-esiste.miaasd.it"
+	unkRec := httptest.NewRecorder()
+	tm.ServeHTTP(unkRec, unkReq)
+	if unkRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown tenant, got %d", unkRec.Code)
+	}
+
+	// Webhook must fail-closed when WebhookSecret is empty
+	whBody := []byte(`{"slug":"asd-nuova","action":"suspend"}`)
+	whReq := httptest.NewRequest(http.MethodPost, "/api/cloud/billing/webhook", bytes.NewReader(whBody))
 	whRec := httptest.NewRecorder()
+	tm.ServeHTTP(whRec, whReq)
+	if whRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when webhook secret missing, got %d", whRec.Code)
+	}
+
+	// Suspend via signed billing webhook -> mutations blocked (402), GET still allowed (zero lock-in)
+	tm.WebhookSecret = "whsec-cloud-test"
+	mac := hmac.New(sha256.New, []byte(tm.WebhookSecret))
+	mac.Write(whBody)
+	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	whReq = httptest.NewRequest(http.MethodPost, "/api/cloud/billing/webhook", bytes.NewReader(whBody))
+	whReq.Header.Set("X-Cloud-Signature", sig)
+	whRec = httptest.NewRecorder()
 	tm.ServeHTTP(whRec, whReq)
 	if whRec.Code != http.StatusOK {
 		t.Fatalf("suspend webhook = %d", whRec.Code)

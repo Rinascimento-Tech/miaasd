@@ -21,10 +21,44 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var validBridgeSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,40}$`)
+
+func sanitizeBridgeSlug(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+		if b.Len() >= 40 {
+			break
+		}
+	}
+	res := strings.Trim(b.String(), "-")
+	if !validBridgeSlugRe.MatchString(res) {
+		return ""
+	}
+	return res
+}
+
+func isHopByHopHeader(k string) bool {
+	switch strings.ToLower(k) {
+	case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade":
+		return true
+	}
+	return false
+}
 
 const (
 	UpgradeProtocol  = "miaasd-tunnel-v1"
@@ -73,6 +107,7 @@ func (c *FrameConn) WriteFrame(f TunnelFrame) error {
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(payload)))
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	_ = c.raw.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	if _, err := c.raw.Write(hdr[:]); err != nil {
 		return err
 	}
@@ -81,6 +116,7 @@ func (c *FrameConn) WriteFrame(f TunnelFrame) error {
 }
 
 func (c *FrameConn) ReadFrame() (TunnelFrame, error) {
+	_ = c.raw.SetReadDeadline(time.Now().Add(90 * time.Second))
 	var hdr [4]byte
 	if _, err := io.ReadFull(c.r, hdr[:]); err != nil {
 		return TunnelFrame{}, err
@@ -213,7 +249,7 @@ func (s *AccountStore) saveLocked() error {
 func (s *AccountStore) CreateTrial(preferredSlug string) (Account, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	slug := strings.ToLower(strings.TrimSpace(preferredSlug))
+	slug := sanitizeBridgeSlug(preferredSlug)
 	if slug == "" {
 		rnd, err := randomHex(4)
 		if err != nil {
@@ -221,9 +257,19 @@ func (s *AccountStore) CreateTrial(preferredSlug string) (Account, string, error
 		}
 		slug = "asd-" + rnd
 	}
+	baseSlug := slug
+	for i := 0; i < 16; i++ {
+		if _, exists := s.accounts[slug]; !exists {
+			break
+		}
+		rnd, err := randomHex(3)
+		if err != nil {
+			return Account{}, "", err
+		}
+		slug = baseSlug + "-" + rnd
+	}
 	if _, exists := s.accounts[slug]; exists {
-		rnd, _ := randomHex(2)
-		slug = slug + "-" + rnd
+		return Account{}, "", errors.New("could not allocate unique slug")
 	}
 	tok, err := randomHex(24)
 	if err != nil {
@@ -241,6 +287,13 @@ func (s *AccountStore) CreateTrial(preferredSlug string) (Account, string, error
 		return Account{}, "", err
 	}
 	return acc, tok, nil
+}
+
+func (s *AccountStore) GetBySlug(slug string) (Account, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	acc, ok := s.accounts[slug]
+	return acc, ok
 }
 
 func (s *AccountStore) Authenticate(token string) (Account, bool) {
@@ -520,20 +573,22 @@ func (s *RelayServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RelayServer) handleBillingWebhook(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(s.cfg.WebhookSecret) == "" {
+		writeJSONResp(w, http.StatusServiceUnavailable, map[string]any{"error": "webhook secret not configured"})
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{"error": "read failed"})
 		return
 	}
-	if s.cfg.WebhookSecret != "" {
-		mac := hmac.New(sha256.New, []byte(s.cfg.WebhookSecret))
-		mac.Write(body)
-		expected := hex.EncodeToString(mac.Sum(nil))
-		got := strings.TrimPrefix(r.Header.Get("X-Relay-Signature"), "sha256=")
-		if !hmac.Equal([]byte(expected), []byte(got)) {
-			writeJSONResp(w, http.StatusUnauthorized, map[string]any{"error": "invalid signature"})
-			return
-		}
+	mac := hmac.New(sha256.New, []byte(s.cfg.WebhookSecret))
+	mac.Write(body)
+	expected := hex.EncodeToString(mac.Sum(nil))
+	got := strings.TrimPrefix(r.Header.Get("X-Relay-Signature"), "sha256=")
+	if !hmac.Equal([]byte(expected), []byte(got)) {
+		writeJSONResp(w, http.StatusUnauthorized, map[string]any{"error": "invalid signature"})
+		return
 	}
 	var payload struct {
 		Slug   string `json:"slug"`
@@ -547,6 +602,14 @@ func (s *RelayServer) handleBillingWebhook(w http.ResponseWriter, r *http.Reques
 	if err := s.store.ApplyBilling(payload.Slug, payload.Action, payload.Days); err != nil {
 		writeJSONResp(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	if payload.Action == "suspend" {
+		s.mu.Lock()
+		if sess, ok := s.sessions[payload.Slug]; ok {
+			_ = sess.conn.Close()
+			delete(s.sessions, payload.Slug)
+		}
+		s.mu.Unlock()
 	}
 	writeJSONResp(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -605,6 +668,19 @@ func (s *RelayServer) handleTunnelConnect(w http.ResponseWriter, r *http.Request
 }
 
 func (s *RelayServer) handleSubdomainProxy(w http.ResponseWriter, r *http.Request, slug string) {
+	if acc, ok := s.store.GetBySlug(slug); ok {
+		st := acc.EffectiveStatus(s.store.Now())
+		if st != "trial" && st != "active" {
+			s.mu.Lock()
+			if sess, connected := s.sessions[slug]; connected {
+				_ = sess.conn.Close()
+				delete(s.sessions, slug)
+			}
+			s.mu.Unlock()
+			http.Error(w, "Club bridge subscription "+st, http.StatusPaymentRequired)
+			return
+		}
+	}
 	s.mu.RLock()
 	sess, ok := s.sessions[slug]
 	s.mu.RUnlock()
@@ -614,13 +690,24 @@ func (s *RelayServer) handleSubdomainProxy(w http.ResponseWriter, r *http.Reques
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes))
 	reqID, _ := randomHex(8)
+	reqHeaders := make(map[string][]string, len(r.Header))
+	for k, vals := range r.Header {
+		if isHopByHopHeader(k) {
+			continue
+		}
+		reqHeaders[k] = append([]string(nil), vals...)
+	}
+	escapedPath := r.URL.EscapedPath()
+	if escapedPath == "" {
+		escapedPath = "/"
+	}
 	resp, err := sess.roundTrip(TunnelFrame{
 		Type:    "req",
 		ID:      reqID,
 		Method:  r.Method,
-		Path:    r.URL.Path,
+		Path:    escapedPath,
 		Query:   r.URL.RawQuery,
-		Headers: r.Header,
+		Headers: reqHeaders,
 		Body:    body,
 	}, s.cfg.RequestTimeout)
 	if err != nil {
@@ -628,6 +715,9 @@ func (s *RelayServer) handleSubdomainProxy(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	for k, vals := range resp.Headers {
+		if isHopByHopHeader(k) {
+			continue
+		}
 		for _, v := range vals {
 			w.Header().Add(k, v)
 		}
@@ -767,10 +857,14 @@ func (c *Client) connectOnce(ctx context.Context, relayURL, token string) error 
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	var rawConn net.Conn
 	if u.Scheme == "https" {
-		rawConn, err = tls.DialWithDialer(dialer, "tcp", host, &tls.Config{
-			ServerName: u.Hostname(),
-			MinVersion: tls.VersionTLS12,
-		})
+		tlsDialer := &tls.Dialer{
+			NetDialer: dialer,
+			Config: &tls.Config{
+				ServerName: u.Hostname(),
+				MinVersion: tls.VersionTLS12,
+			},
+		}
+		rawConn, err = tlsDialer.DialContext(ctx, "tcp", host)
 	} else {
 		rawConn, err = dialer.DialContext(ctx, "tcp", host)
 	}
@@ -778,6 +872,10 @@ func (c *Client) connectOnce(ctx context.Context, relayURL, token string) error 
 		return err
 	}
 	defer rawConn.Close()
+
+	if strings.ContainsAny(u.Host, "\r\n") || strings.ContainsAny(token, "\r\n") {
+		return errors.New("invalid relay host or token")
+	}
 
 	done := make(chan struct{})
 	defer close(done)
@@ -840,6 +938,16 @@ func (c *Client) connectOnce(ctx context.Context, relayURL, token string) error 
 			continue
 		}
 		go func(f TunnelFrame) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					_ = fc.WriteFrame(TunnelFrame{
+						Type:   "resp",
+						ID:     f.ID,
+						Status: http.StatusInternalServerError,
+						Body:   []byte("internal bridge error"),
+					})
+				}
+			}()
 			c.mu.RLock()
 			h := c.handler
 			c.mu.RUnlock()
@@ -847,14 +955,35 @@ func (c *Client) connectOnce(ctx context.Context, relayURL, token string) error 
 				return
 			}
 			target := f.Path
+			if target == "" {
+				target = "/"
+			}
+			if !strings.HasPrefix(target, "/") {
+				target = "/" + target
+			}
 			if f.Query != "" {
 				target += "?" + f.Query
 			}
-			req := httptest.NewRequest(f.Method, target, bytes.NewReader(f.Body))
+			req, err := http.NewRequestWithContext(ctx, f.Method, "http://localhost"+target, bytes.NewReader(f.Body))
+			if err != nil {
+				_ = fc.WriteFrame(TunnelFrame{
+					Type:   "resp",
+					ID:     f.ID,
+					Status: http.StatusBadRequest,
+					Body:   []byte("bad request target"),
+				})
+				return
+			}
 			for k, vals := range f.Headers {
+				if isHopByHopHeader(k) {
+					continue
+				}
 				for _, v := range vals {
 					req.Header.Add(k, v)
 				}
+			}
+			if hostHdr := req.Header.Get("Host"); hostHdr != "" {
+				req.Host = hostHdr
 			}
 			req.Header.Set("X-Forwarded-Proto", "https")
 			rec := httptest.NewRecorder()

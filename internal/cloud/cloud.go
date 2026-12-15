@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -200,6 +201,9 @@ func (tm *TenantManager) ImportBackup(slug string, filename string, data []byte)
 	sqliteMagic := []byte("SQLite format 3\x00")
 
 	if strings.HasSuffix(strings.ToLower(filename), ".zip") || (len(data) >= 4 && data[0] == 'P' && data[1] == 'K') {
+		const maxEntryBytes = 128 << 20
+		const maxTotalBytes = 256 << 20
+		var totalRead int64
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
 			return fmt.Errorf("archivio ZIP non valido: %w", err)
@@ -213,10 +217,17 @@ func (tm *TenantManager) ImportBackup(slug string, filename string, data []byte)
 			if err != nil {
 				continue
 			}
-			b, err := io.ReadAll(rc)
+			b, err := io.ReadAll(io.LimitReader(rc, maxEntryBytes+1))
 			rc.Close()
 			if err != nil {
 				continue
+			}
+			if len(b) > maxEntryBytes {
+				return fmt.Errorf("file troppo grande nello ZIP: %s", f.Name)
+			}
+			totalRead += int64(len(b))
+			if totalRead > maxTotalBytes {
+				return fmt.Errorf("dimensione totale estratta dallo ZIP oltre il limite")
 			}
 			if f.Name == "miaasd.db" || strings.HasSuffix(f.Name, ".db") {
 				if !bytes.HasPrefix(b, sqliteMagic) {
@@ -305,6 +316,20 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !validSlugRe.MatchString(slug) {
+		http.Error(w, "Tenant non valido", http.StatusNotFound)
+		return
+	}
+	tm.mu.RLock()
+	rec, hasRec := tm.records[slug]
+	tm.mu.RUnlock()
+	if !hasRec {
+		if _, err := os.Stat(filepath.Join(tm.tenantDir(slug), "miaasd.db")); err != nil {
+			http.Error(w, "Tenant non trovato", http.StatusNotFound)
+			return
+		}
+	}
+
 	th, err := tm.getOrOpen(slug)
 	if err != nil {
 		http.Error(w, "Tenant non valido o non disponibile", http.StatusNotFound)
@@ -312,9 +337,6 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Enforce subscription status while ALWAYS allowing backup download (zero lock-in!)
-	tm.mu.RLock()
-	rec, hasRec := tm.records[slug]
-	tm.mu.RUnlock()
 	if hasRec {
 		st := rec.EffectiveStatus(time.Now().UTC())
 		if (st == "expired" || st == "suspended") &&
@@ -352,17 +374,6 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			http.Error(w, `{"error":"Sottodominio non valido (usa 3-40 caratteri: lettere minuscole, numeri e trattini)"}`, http.StatusBadRequest)
 			return
 		}
-		tm.mu.RLock()
-		_, exists := tm.records[slug]
-		tm.mu.RUnlock()
-		if exists {
-			http.Error(w, `{"error":"Questo sottodominio è già in uso"}`, http.StatusConflict)
-			return
-		}
-		if _, err := tm.getOrOpen(slug); err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
-			return
-		}
 		now := time.Now().UTC()
 		rec := TenantRecord{
 			Slug:           slug,
@@ -373,9 +384,23 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			TrialExpiresAt: now.AddDate(0, 0, DefaultSaaSTrialDays),
 		}
 		tm.mu.Lock()
+		if _, exists := tm.records[slug]; exists {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Questo sottodominio è già in uso"}`, http.StatusConflict)
+			return
+		}
 		tm.records[slug] = rec
 		_ = tm.saveRecordsLocked()
 		tm.mu.Unlock()
+
+		if _, err := tm.getOrOpen(slug); err != nil {
+			tm.mu.Lock()
+			delete(tm.records, slug)
+			_ = tm.saveRecordsLocked()
+			tm.mu.Unlock()
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+			return
+		}
 
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -389,19 +414,21 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 
 	// Billing webhook (HMAC-SHA256 signed, same format as miaasd-relay)
 	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/billing/webhook" {
+		if strings.TrimSpace(tm.WebhookSecret) == "" {
+			http.Error(w, `{"error":"webhook secret not configured"}`, http.StatusServiceUnavailable)
+			return
+		}
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if tm.WebhookSecret != "" {
-			mac := hmac.New(sha256.New, []byte(tm.WebhookSecret))
-			mac.Write(body)
-			expected := hex.EncodeToString(mac.Sum(nil))
-			got := strings.TrimPrefix(r.Header.Get("X-Cloud-Signature"), "sha256=")
-			if got == "" {
-				got = strings.TrimPrefix(r.Header.Get("X-Relay-Signature"), "sha256=")
-			}
-			if !hmac.Equal([]byte(expected), []byte(got)) {
-				http.Error(w, `{"error":"invalid signature"}`, http.StatusUnauthorized)
-				return
-			}
+		mac := hmac.New(sha256.New, []byte(tm.WebhookSecret))
+		mac.Write(body)
+		expected := hex.EncodeToString(mac.Sum(nil))
+		got := strings.TrimPrefix(r.Header.Get("X-Cloud-Signature"), "sha256=")
+		if got == "" {
+			got = strings.TrimPrefix(r.Header.Get("X-Relay-Signature"), "sha256=")
+		}
+		if !hmac.Equal([]byte(expected), []byte(got)) {
+			http.Error(w, `{"error":"invalid signature"}`, http.StatusUnauthorized)
+			return
 		}
 		var payload struct {
 			Slug   string `json:"slug"`
@@ -439,6 +466,10 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			rec.Suspended = true
 		case "unsuspend":
 			rec.Suspended = false
+		default:
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"unknown action"}`, http.StatusBadRequest)
+			return
 		}
 		tm.records[payload.Slug] = rec
 		_ = tm.saveRecordsLocked()
@@ -447,8 +478,14 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Admin-authenticated control plane endpoints
-	if tm.AdminToken != "" && r.Header.Get("Authorization") != "Bearer "+tm.AdminToken {
+	// Admin-authenticated control plane endpoints (fail-closed)
+	if strings.TrimSpace(tm.AdminToken) == "" {
+		http.Error(w, `{"error":"admin token not configured"}`, http.StatusServiceUnavailable)
+		return
+	}
+	wantAuth := "Bearer " + tm.AdminToken
+	gotAuth := r.Header.Get("Authorization")
+	if len(gotAuth) != len(wantAuth) || subtle.ConstantTimeCompare([]byte(gotAuth), []byte(wantAuth)) != 1 {
 		http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
 		return
 	}

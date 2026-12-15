@@ -438,25 +438,21 @@ func (s *Server) handlePublicSubmitEnrollForm(w http.ResponseWriter, r *http.Req
 
 	now := nowISO()
 	acceptedLogs := []acceptedConsentRecord{}
-	if len(req.ConsentsAccepted) > 0 {
-		for _, ci := range formConsents {
-			acc := req.ConsentsAccepted[ci.Key]
-			if ci.Required && !acc {
-				writeError(w, http.StatusBadRequest, "Consenso obbligatorio mancante: "+ci.Title)
-				return
-			}
-			acceptedLogs = append(acceptedLogs, acceptedConsentRecord{
-				Key: ci.Key, Version: ci.Version, Accepted: acc, AcceptedAt: now,
-			})
-		}
-	} else {
-		// Backwards compatibility with simple privacy_accepted boolean
-		if !req.PrivacyAccepted {
-			writeError(w, http.StatusBadRequest, "È necessario accettare l'informativa privacy")
+	acceptedMap := map[string]bool{}
+	for k, v := range req.ConsentsAccepted {
+		acceptedMap[k] = v
+	}
+	if len(acceptedMap) == 0 && req.PrivacyAccepted {
+		acceptedMap["gdpr_privacy"] = true
+	}
+	for _, ci := range formConsents {
+		acc := acceptedMap[ci.Key]
+		if ci.Required && !acc {
+			writeError(w, http.StatusBadRequest, "Consenso obbligatorio mancante: "+ci.Title)
 			return
 		}
 		acceptedLogs = append(acceptedLogs, acceptedConsentRecord{
-			Key: "gdpr_privacy", Version: "1.0", Accepted: true, AcceptedAt: now,
+			Key: ci.Key, Version: ci.Version, Accepted: acc, AcceptedAt: now,
 		})
 	}
 
@@ -482,21 +478,30 @@ func (s *Server) handlePublicSubmitEnrollForm(w http.ResponseWriter, r *http.Req
 
 	status := "approved"
 	athleteID := ""
-	renewed := false
 	reviewedAt := now
-	if reqApp == 1 {
+	forcePendingForExisting := false
+	if reqApp == 0 && allowRen == 1 {
+		if tc := strings.ToUpper(cleanStr(req.TaxCode)); tc != "" {
+			var existingID string
+			if err := tx.QueryRow(`SELECT id FROM athletes WHERE org_id = ? AND tax_code = ? AND status = 'active' LIMIT 1`, orgID, tc).Scan(&existingID); err == nil && existingID != "" {
+				// Never overwrite an existing athlete's personal data from an unauthenticated submission:
+				// route renewals matching an existing tax code through secretary approval.
+				forcePendingForExisting = true
+			}
+		}
+	}
+	if reqApp == 1 || forcePendingForExisting {
 		status = "pending"
 		reviewedAt = ""
 	} else {
-		aid, ren, err := s.convertSubmissionToAthlete(
-			tx, orgID, seasonID, groupID.String, title, defaultFee, allowRen == 1, subID, req, acceptedLogs, ip, now,
+		aid, _, err := s.convertSubmissionToAthlete(
+			tx, orgID, seasonID, groupID.String, title, defaultFee, false, subID, req, acceptedLogs, ip, now,
 		)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "Errore registrazione atleta")
 			return
 		}
 		athleteID = aid
-		renewed = ren
 	}
 
 	_, err = tx.Exec(`
@@ -523,8 +528,6 @@ func (s *Server) handlePublicSubmitEnrollForm(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"status":        status,
 		"submission_id": subID,
-		"athlete_id":    athleteID,
-		"renewed":       renewed,
 		"message":       msg,
 	})
 }
@@ -619,6 +622,20 @@ func (s *Server) handleApproveEnrollSubmission(w http.ResponseWriter, r *http.Re
 	}
 	defer tx.Rollback()
 
+	res, err := tx.Exec(`
+		UPDATE enrollment_submissions
+		SET status = 'approved', reviewed_at = ?
+		WHERE id = ? AND org_id = ? AND status = 'pending'
+	`, now, id, p.OrgID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore aggiornamento domanda")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeError(w, http.StatusConflict, "Questa domanda è già stata gestita")
+		return
+	}
+
 	athleteID, renewed, err := s.convertSubmissionToAthlete(
 		tx, p.OrgID, seasonID, groupID, formTitle, defaultFee, allowRen == 1, id, payload, consents, ip, now,
 	)
@@ -627,7 +644,7 @@ func (s *Server) handleApproveEnrollSubmission(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if _, err := tx.Exec(`UPDATE enrollment_submissions SET status = 'approved', athlete_id = ?, reviewed_at = ? WHERE id = ?`, athleteID, now, id); err != nil {
+	if _, err := tx.Exec(`UPDATE enrollment_submissions SET athlete_id = ? WHERE id = ? AND org_id = ?`, athleteID, id, p.OrgID); err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore aggiornamento domanda")
 		return
 	}

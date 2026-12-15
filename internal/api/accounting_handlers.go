@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -37,10 +38,30 @@ var AccountingCategories = map[string]string{
 
 // --- Receipt numbering helper (#11) ---
 
+type sqlQueryer interface {
+	QueryRow(query string, args ...any) *sql.Row
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+func parseReceiptSeq(num, prefix string) int {
+	if !strings.HasPrefix(num, prefix) {
+		return 0
+	}
+	s := strings.TrimPrefix(num, prefix)
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return n
+	}
+	return 0
+}
+
 func (s *Server) nextReceiptNumber(orgID, dateStr string) string {
+	return s.nextReceiptNumberQ(s.DB, orgID, dateStr)
+}
+
+func (s *Server) nextReceiptNumberQ(q sqlQueryer, orgID, dateStr string) string {
 	var prefix string
 	var startNum, yearlyReset int
-	_ = s.DB.QueryRow(`SELECT receipt_prefix, receipt_start_number, receipt_yearly_reset FROM organizations WHERE id = ?`, orgID).
+	_ = q.QueryRow(`SELECT receipt_prefix, receipt_start_number, receipt_yearly_reset FROM organizations WHERE id = ?`, orgID).
 		Scan(&prefix, &startNum, &yearlyReset)
 	if startNum < 1 {
 		startNum = 1
@@ -51,16 +72,33 @@ func (s *Server) nextReceiptNumber(orgID, dateStr string) string {
 		year = dateStr[:4]
 	}
 
-	var countTx, countLedger int
+	fullPrefix := prefix
 	if yearlyReset == 1 {
-		likePattern := prefix + year + "/%"
-		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM transactions WHERE org_id = ? AND receipt_number LIKE ?`, orgID, likePattern).Scan(&countTx)
-		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM ledger_entries WHERE org_id = ? AND transaction_id = '' AND receipt_number LIKE ?`, orgID, likePattern).Scan(&countLedger)
-		return fmt.Sprintf("%s%s/%04d", prefix, year, startNum+countTx+countLedger)
+		fullPrefix = prefix + year + "/"
 	}
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM transactions WHERE org_id = ? AND receipt_number != ''`, orgID).Scan(&countTx)
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM ledger_entries WHERE org_id = ? AND transaction_id = '' AND receipt_number != ''`, orgID).Scan(&countLedger)
-	return fmt.Sprintf("%s%04d", prefix, startNum+countTx+countLedger)
+
+	maxSeq := startNum - 1
+	scanMax := func(query string, args ...any) {
+		rows, err := q.Query(query, args...)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var rn string
+			if err := rows.Scan(&rn); err == nil {
+				if seq := parseReceiptSeq(rn, fullPrefix); seq > maxSeq {
+					maxSeq = seq
+				}
+			}
+		}
+	}
+
+	likePattern := fullPrefix + "%"
+	scanMax(`SELECT receipt_number FROM transactions WHERE org_id = ? AND receipt_number LIKE ?`, orgID, likePattern)
+	scanMax(`SELECT receipt_number FROM ledger_entries WHERE org_id = ? AND receipt_number LIKE ?`, orgID, likePattern)
+
+	return fmt.Sprintf("%s%04d", fullPrefix, maxSeq+1)
 }
 
 func (s *Server) handleGetReceiptSettings(w http.ResponseWriter, r *http.Request) {
@@ -272,15 +310,27 @@ func (s *Server) handleAssignFeeTemplate(w http.ResponseWriter, r *http.Request)
 	aRows.Close()
 
 	now := nowISO()
+	tx, err := s.DB.Begin()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore avvio transazione")
+		return
+	}
+	defer tx.Rollback()
+
 	ordersCreated := 0
 	for _, aid := range athleteIDs {
+		remainingFixed := discVal
 		for _, inst := range installments {
 			amt := inst.AmountCents
 			var discCents int64
 			if discKind == "percent" && discVal > 0 {
 				discCents = (amt * discVal) / 100
-			} else if discKind == "fixed" && discVal > 0 {
-				discCents = discVal
+			} else if discKind == "fixed" && remainingFixed > 0 {
+				discCents = remainingFixed
+				if discCents > amt {
+					discCents = amt
+				}
+				remainingFixed -= discCents
 			}
 			if discCents > amt {
 				discCents = amt
@@ -290,13 +340,19 @@ func (s *Server) handleAssignFeeTemplate(w http.ResponseWriter, r *http.Request)
 				continue
 			}
 			title := tplName + " — " + inst.Label
-			if _, err := s.DB.Exec(`
+			if _, err := tx.Exec(`
 				INSERT INTO orders (id, org_id, season_id, athlete_id, title, amount_cents, due_date, discount_id, discount_cents, deductible_730, created_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-			`, newID(), p.OrgID, seasonID, aid, title, finalAmt, inst.DueDate, cleanStr(req.DiscountID), discCents, now); err == nil {
-				ordersCreated++
+			`, newID(), p.OrgID, seasonID, aid, title, finalAmt, inst.DueDate, cleanStr(req.DiscountID), discCents, now); err != nil {
+				writeError(w, http.StatusInternalServerError, "Errore assegnazione quote")
+				return
 			}
+			ordersCreated++
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore conferma assegnazione quote")
+		return
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -1173,6 +1229,21 @@ func (s *Server) handleFiscalReports(w http.ResponseWriter, r *http.Request) {
 		var running int64
 		if reportType == "estratto_conto" && walletID != "" {
 			_ = s.DB.QueryRow(`SELECT initial_balance_cents FROM wallets WHERE id = ? AND org_id = ?`, walletID, p.OrgID).Scan(&running)
+			if year != "" {
+				var priorDelta int64
+				_ = s.DB.QueryRow(`
+					SELECT COALESCE(SUM(CASE
+						WHEN entry_type = 'income' AND wallet_id = ? THEN amount_cents
+						WHEN entry_type = 'expense' AND wallet_id = ? THEN -amount_cents
+						WHEN entry_type = 'transfer' AND transfer_wallet_id = ? THEN amount_cents
+						WHEN entry_type = 'transfer' AND wallet_id = ? THEN -amount_cents
+						ELSE 0
+					END), 0)
+					FROM ledger_entries
+					WHERE org_id = ? AND (wallet_id = ? OR transfer_wallet_id = ?) AND entry_date < ?
+				`, walletID, walletID, walletID, walletID, p.OrgID, walletID, walletID, year+"-01-01").Scan(&priorDelta)
+				running += priorDelta
+			}
 		}
 		type line struct {
 			Date         string `json:"date"`
@@ -1198,12 +1269,14 @@ func (s *Server) handleFiscalReports(w http.ResponseWriter, r *http.Request) {
 				outC = e.Amount
 				running -= e.Amount
 			case "transfer":
-				if walletID != "" && e.TWalletID == walletID {
-					inC = e.Amount
-					running += e.Amount
-				} else {
-					outC = e.Amount
-					running -= e.Amount
+				if walletID != "" {
+					if e.TWalletID == walletID {
+						inC = e.Amount
+						running += e.Amount
+					} else {
+						outC = e.Amount
+						running -= e.Amount
+					}
 				}
 			}
 			wn := e.WalletName

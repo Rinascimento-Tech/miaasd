@@ -95,13 +95,27 @@ func TestEndToEndFlow(t *testing.T) {
 	var form struct{ Slug string `json:"slug"` }
 	_ = json.Unmarshal(rec.Body.Bytes(), &form)
 
-	// 5. Public submission (no auth cookies)
+	// 5. Public submission (no auth cookies) — verify missing required consent is rejected
 	rec = doJSON(t, h, "POST", "/api/public/enroll/"+form.Slug, map[string]any{
 		"first_name":         "Giulia",
 		"last_name":          "Bianchi",
 		"guardian_name":      "Luca Bianchi",
 		"medical_expires_at": "2025-01-01",
 		"privacy_accepted":   true,
+	}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when required club_regulation consent missing, got %d", rec.Code)
+	}
+
+	rec = doJSON(t, h, "POST", "/api/public/enroll/"+form.Slug, map[string]any{
+		"first_name":         "Giulia",
+		"last_name":          "Bianchi",
+		"guardian_name":      "Luca Bianchi",
+		"medical_expires_at": "2025-01-01",
+		"consents_accepted": map[string]bool{
+			"gdpr_privacy":    true,
+			"club_regulation": true,
+		},
 	}, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("public enroll = %d, %s", rec.Code, rec.Body.String())
@@ -388,6 +402,7 @@ func TestImportExportAndStaffRBAC(t *testing.T) {
 	defer conn.Close()
 
 	srv := api.NewServer(conn, ":memory:", nil)
+	srv.AllowLocalRelay = true
 	h := srv.Routes(nil)
 
 	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
@@ -555,6 +570,7 @@ func TestAdvancedEnrollmentConsentsApprovalAndRenewal(t *testing.T) {
 	defer conn.Close()
 
 	srv := api.NewServer(conn, ":memory:", nil)
+	srv.AllowLocalRelay = true
 	h := srv.Routes(nil)
 
 	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
@@ -664,6 +680,7 @@ func TestFinanceInstallmentsAccounting730AndReports(t *testing.T) {
 	defer conn.Close()
 
 	srv := api.NewServer(conn, ":memory:", nil)
+	srv.AllowLocalRelay = true
 	h := srv.Routes(nil)
 
 	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
@@ -779,6 +796,7 @@ func TestEmailNotificationsSchedulerAndRelay(t *testing.T) {
 	defer relaySrv.Close()
 
 	srv := api.NewServer(conn, ":memory:", nil)
+	srv.AllowLocalRelay = true
 	h := srv.Routes(nil)
 
 	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
@@ -814,6 +832,12 @@ func TestEmailNotificationsSchedulerAndRelay(t *testing.T) {
 		"athlete_id": ath.ID, "title": "Rata 1", "amount_cents": 10000, "due_date": "2025-01-10",
 	}, cookies)
 
+	// Dry-run must NOT block subsequent real send
+	rec = doJSON(t, h, "POST", "/api/notifications/run-now", map[string]bool{"dry_run": true}, cookies)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run-now dry_run = %d: %s", rec.Code, rec.Body.String())
+	}
+
 	rec = doJSON(t, h, "POST", "/api/notifications/run-now", map[string]bool{"dry_run": false}, cookies)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("run-now = %d: %s", rec.Code, rec.Body.String())
@@ -837,6 +861,7 @@ func TestDocsCustomFieldsRenewalAndTesseramenti(t *testing.T) {
 	defer conn.Close()
 
 	srv := api.NewServer(conn, ":memory:", nil)
+	srv.AllowLocalRelay = true
 	h := srv.Routes(nil)
 
 	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
@@ -921,6 +946,7 @@ func TestVenuesRecurringEventsAnalyticsAndQRCheckin(t *testing.T) {
 	defer conn.Close()
 
 	srv := api.NewServer(conn, ":memory:", nil)
+	srv.AllowLocalRelay = true
 	h := srv.Routes(nil)
 
 	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{
@@ -995,6 +1021,7 @@ func TestPortalGovernanceAndCompensations(t *testing.T) {
 	defer conn.Close()
 
 	srv := api.NewServer(conn, ":memory:", nil)
+	srv.AllowLocalRelay = true
 	h := srv.Routes(nil)
 
 	rec := doJSON(t, h, "POST", "/api/setup", map[string]string{

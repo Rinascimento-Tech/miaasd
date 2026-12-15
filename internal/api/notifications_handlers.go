@@ -9,7 +9,8 @@ import (
 func (s *Server) handleGetNotificationSettings(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	cfg := notify.LoadSettings(s.DB, p.OrgID)
-	// Mask stored password/token presence cleanly while keeping editability
+	cfg.SMTPPassword = ""
+	cfg.RelayToken = ""
 	writeJSON(w, http.StatusOK, cfg)
 }
 
@@ -19,6 +20,19 @@ func (s *Server) handleUpdateNotificationSettings(w http.ResponseWriter, r *http
 	if err := decodeJSON(r, &cfg); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	existing := notify.LoadSettings(s.DB, p.OrgID)
+	if cfg.SMTPPassword == "" {
+		cfg.SMTPPassword = existing.SMTPPassword
+	}
+	if cleanStr(cfg.RelayToken) == "" {
+		cfg.RelayToken = existing.RelayToken
+	}
+	if cfg.Provider == "relay" && cleanStr(cfg.RelayURL) != "" && !s.AllowLocalRelay {
+		if err := validatePublicRelayURL(cleanStr(cfg.RelayURL)); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if cfg.Provider != "relay" {
 		cfg.Provider = "smtp"
@@ -63,6 +77,8 @@ func (s *Server) handleUpdateNotificationSettings(w http.ResponseWriter, r *http
 		return
 	}
 	cfg.OrgID = p.OrgID
+	cfg.SMTPPassword = ""
+	cfg.RelayToken = ""
 	writeJSON(w, http.StatusOK, cfg)
 }
 

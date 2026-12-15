@@ -21,11 +21,12 @@ type ctxKey string
 const principalKey ctxKey = "principal"
 
 type Server struct {
-	DB      *sql.DB
-	DBPath  string
-	Store   storage.Store
-	Bridge  *bridge.Client
-	storeMu sync.Mutex
+	DB              *sql.DB
+	DBPath          string
+	Store           storage.Store
+	Bridge          *bridge.Client
+	AllowLocalRelay bool
+	storeMu         sync.Mutex
 }
 
 func NewServer(db *sql.DB, dbPath string, stores ...storage.Store) *Server {
