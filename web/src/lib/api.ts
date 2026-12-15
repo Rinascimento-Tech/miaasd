@@ -291,16 +291,55 @@ export interface ImportResult {
   errors: { row: number; message: string }[]
 }
 
+export interface CloudSubscription {
+  mode: 'cloud'
+  slug: string
+  plan: string
+  status: 'trial' | 'active' | 'expired' | 'suspended'
+  days_remaining: number
+  trial_expires_at: string
+  paid_until: string
+  stripe_enabled: boolean
+  has_customer: boolean
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+function parseJSONSafe(text: string): any {
+  if (!text) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+function notifyHTTPStatus(status: number, message: string) {
+  if (typeof window !== 'undefined' && (status === 401 || status === 402)) {
+    window.dispatchEvent(new CustomEvent('miaasd:http-status', { detail: { status, message } }))
+  }
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
+    ...init,
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    ...init,
   })
   const text = await res.text()
-  const data = text ? JSON.parse(text) : null
+  const data = parseJSONSafe(text)
   if (!res.ok) {
-    throw new Error(data?.error || `Errore HTTP ${res.status}`)
+    const msg = data?.error || (text && text.length < 200 ? text.trim() : '') || `Errore HTTP ${res.status}`
+    if (path !== '/api/me' && path !== '/api/cloud/subscription') {
+      notifyHTTPStatus(res.status, msg)
+    }
+    throw new ApiError(res.status, msg)
   }
   return data as T
 }
@@ -322,9 +361,11 @@ export async function uploadAttachment(
     body: fd,
   })
   const text = await res.text()
-  const data = text ? JSON.parse(text) : null
+  const data = parseJSONSafe(text)
   if (!res.ok) {
-    throw new Error(data?.error || `Errore upload HTTP ${res.status}`)
+    const msg = data?.error || `Errore upload HTTP ${res.status}`
+    notifyHTTPStatus(res.status, msg)
+    throw new ApiError(res.status, msg)
   }
   return data as Attachment
 }

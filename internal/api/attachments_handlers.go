@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/baldarn/miaasd/internal/auth"
 	"github.com/baldarn/miaasd/internal/storage"
 )
 
@@ -116,6 +117,10 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 
 	switch entityType {
 	case "club_logo", "club_signature":
+		if p.Role != "admin" {
+			writeError(w, http.StatusForbidden, "Solo l'amministratore può modificare logo e firma della società")
+			return
+		}
 		entityID = p.OrgID
 	case "medical_certificate":
 		if entityID == "" {
@@ -252,15 +257,41 @@ func (s *Server) handleListAttachments(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	out := []Attachment{}
+	raw := []Attachment{}
 	for rows.Next() {
 		var a Attachment
 		if err := rows.Scan(&a.ID, &a.EntityType, &a.EntityID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.Label, &a.CreatedAt); err == nil {
 			a.URL = attachmentURL(a.ID)
-			out = append(out, a)
+			raw = append(raw, a)
 		}
 	}
+	rows.Close()
+
+	out := make([]Attachment, 0, len(raw))
+	for _, a := range raw {
+		if p.Role == "coach" && !s.coachCanAccessAttachment(p, a.EntityType, a.EntityID) {
+			continue
+		}
+		out = append(out, a)
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) coachCanAccessAttachment(p *auth.Principal, entityType, entityID string) bool {
+	switch entityType {
+	case "club_logo":
+		return true
+	case "athlete_document":
+		return s.coachCanAccessAthlete(p, entityID)
+	case "medical_certificate":
+		var athleteID string
+		if err := s.DB.QueryRow(`SELECT athlete_id FROM medical_certificates WHERE id = ? AND org_id = ?`, entityID, p.OrgID).Scan(&athleteID); err != nil {
+			return false
+		}
+		return s.coachCanAccessAthlete(p, athleteID)
+	default:
+		return false
+	}
 }
 
 func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
@@ -272,17 +303,21 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var filename, contentType, storageKey string
+	var entityType, entityID, filename, contentType, storageKey string
 	err = s.DB.QueryRow(`
-		SELECT filename, content_type, storage_key
+		SELECT entity_type, entity_id, filename, content_type, storage_key
 		FROM attachments WHERE id = ? AND org_id = ?
-	`, id, p.OrgID).Scan(&filename, &contentType, &storageKey)
+	`, id, p.OrgID).Scan(&entityType, &entityID, &filename, &contentType, &storageKey)
 	if err == sql.ErrNoRows {
 		writeError(w, http.StatusNotFound, "Allegato non trovato")
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore lettura allegato")
+		return
+	}
+	if p.Role == "coach" && !s.coachCanAccessAttachment(p, entityType, entityID) {
+		writeError(w, http.StatusForbidden, "Permessi insufficienti per accedere a questo allegato")
 		return
 	}
 
@@ -309,6 +344,15 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	id := r.PathValue("id")
+	if p.Role != "admin" {
+		var entityType string
+		if err := s.DB.QueryRow(`SELECT entity_type FROM attachments WHERE id = ? AND org_id = ?`, id, p.OrgID).Scan(&entityType); err == nil {
+			if entityType == "club_logo" || entityType == "club_signature" {
+				writeError(w, http.StatusForbidden, "Solo l'amministratore può eliminare logo e firma della società")
+				return
+			}
+		}
+	}
 	if !s.deleteAttachmentByID(r, p.OrgID, id) {
 		writeError(w, http.StatusNotFound, "Allegato non trovato")
 		return

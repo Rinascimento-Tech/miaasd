@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Menu,
 } from 'lucide-react'
-import { apiFetch, type MeResponse } from './lib/api'
+import { apiFetch, type CloudSubscription, type MeResponse } from './lib/api'
 import { AcceptInvitePage, LoginPage, SetupPage } from './pages/AuthPages'
 import { DashboardPage } from './pages/DashboardPage'
 import { AthletesPage } from './pages/AthletesPage'
@@ -55,10 +55,16 @@ export default function App() {
     const token = path.replace('/portal/', '').split('/')[0]
     return <MemberPortalPage token={token} />
   }
+  return <AuthenticatedApp />
+}
 
+function AuthenticatedApp() {
   const [loading, setLoading] = useState(true)
   const [needsSetup, setNeedsSetup] = useState(false)
   const [me, setMe] = useState<MeResponse | null>(null)
+  const [cloudSub, setCloudSub] = useState<CloudSubscription | null>(null)
+  const [billingBusy, setBillingBusy] = useState(false)
+  const [globalAlert, setGlobalAlert] = useState('')
   const [tab, setTab] = useState('dashboard')
   const [mobileOpen, setMobileOpen] = useState(false)
 
@@ -71,8 +77,15 @@ export default function App() {
         try {
           const m = await apiFetch<MeResponse>('/api/me')
           setMe(m)
+          try {
+            const sub = await apiFetch<CloudSubscription>('/api/cloud/subscription')
+            setCloudSub(sub)
+          } catch {
+            setCloudSub(null)
+          }
         } catch {
           setMe(null)
+          setCloudSub(null)
         }
       }
     } finally {
@@ -84,9 +97,63 @@ export default function App() {
     bootstrap()
   }, [])
 
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ status: number; message: string }>).detail
+      if (!detail) return
+      if (detail.status === 401) {
+        setMe(null)
+        setTab('dashboard')
+      } else if (detail.status === 402) {
+        setGlobalAlert(detail.message || 'Abbonamento Cloud scaduto o sospeso.')
+      }
+    }
+    window.addEventListener('miaasd:http-status', handler)
+    return () => window.removeEventListener('miaasd:http-status', handler)
+  }, [])
+
   async function logout() {
-    await apiFetch('/api/logout', { method: 'POST' })
-    setMe(null)
+    try {
+      await apiFetch('/api/logout', { method: 'POST' })
+    } finally {
+      setMe(null)
+      setCloudSub(null)
+      setGlobalAlert('')
+      setTab('dashboard')
+    }
+  }
+
+  async function startStripeCheckout(plan: 'monthly' | 'yearly') {
+    setBillingBusy(true)
+    setGlobalAlert('')
+    try {
+      const res = await apiFetch<{ checkout_url: string }>('/api/cloud/billing/checkout', {
+        method: 'POST',
+        body: JSON.stringify({ plan }),
+      })
+      if (res.checkout_url) {
+        window.location.href = res.checkout_url
+      }
+    } catch (e) {
+      setGlobalAlert(e instanceof Error ? e.message : 'Errore avvio checkout Stripe')
+    } finally {
+      setBillingBusy(false)
+    }
+  }
+
+  async function openStripePortal() {
+    setBillingBusy(true)
+    setGlobalAlert('')
+    try {
+      const res = await apiFetch<{ portal_url: string }>('/api/cloud/billing/portal', { method: 'POST' })
+      if (res.portal_url) {
+        window.location.href = res.portal_url
+      }
+    } catch (e) {
+      setGlobalAlert(e instanceof Error ? e.message : 'Errore apertura portale fatturazione')
+    } finally {
+      setBillingBusy(false)
+    }
   }
 
   if (loading) {
@@ -98,6 +165,12 @@ export default function App() {
   if (!me) {
     return <LoginPage onDone={bootstrap} />
   }
+
+  const userRole = me.user.role || 'admin'
+  const allowedNav = navItems.filter((item) => item.roles.includes(userRole))
+  const safeTab = allowedNav.some((item) => item.id === tab) ? tab : 'dashboard'
+  const showCloudBanner =
+    cloudSub && (cloudSub.status === 'expired' || cloudSub.status === 'suspended' || (cloudSub.status === 'trial' && cloudSub.days_remaining <= 14))
 
   return (
     <div className="min-h-screen flex bg-slate-50">
@@ -122,11 +195,9 @@ export default function App() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1">
-          {navItems
-            .filter((item) => item.roles.includes(me.user.role || 'admin'))
-            .map((item) => {
+          {allowedNav.map((item) => {
               const Icon = item.icon
-              const active = tab === item.id
+              const active = safeTab === item.id
               return (
                 <button
                   key={item.id}
@@ -168,17 +239,73 @@ export default function App() {
           <span className="text-xs text-emerald-700">{me.active_season?.name}</span>
         </header>
 
+        {showCloudBanner && (
+          <div
+            className={`px-6 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 border-b no-print ${
+              cloudSub.status === 'trial'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-red-50 border-red-200 text-red-900'
+            }`}
+          >
+            <span>
+              {cloudSub.status === 'trial'
+                ? `Prova gratuita MiaASD Cloud: restano ${cloudSub.days_remaining} giorni.`
+                : 'Abbonamento MiaASD Cloud scaduto o sospeso (modalità sola lettura; il backup resta sempre scaricabile).'}
+            </span>
+            {userRole === 'admin' && cloudSub.stripe_enabled && (
+              <div className="flex items-center gap-2">
+                {(cloudSub.status !== 'active') && (
+                  <>
+                    <button
+                      disabled={billingBusy}
+                      onClick={() => startStripeCheckout('monthly')}
+                      className="px-3 py-1 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      Attiva Mensile
+                    </button>
+                    <button
+                      disabled={billingBusy}
+                      onClick={() => startStripeCheckout('yearly')}
+                      className="px-3 py-1 rounded bg-slate-900 text-white font-medium hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      Attiva Annuale
+                    </button>
+                  </>
+                )}
+                {cloudSub.has_customer && (
+                  <button
+                    disabled={billingBusy}
+                    onClick={openStripePortal}
+                    className="px-3 py-1 rounded bg-white border border-slate-300 text-slate-800 font-medium hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Fatturazione
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {globalAlert && (
+          <div className="px-6 py-2.5 text-xs bg-red-50 border-b border-red-200 text-red-800 flex items-center justify-between no-print">
+            <span>{globalAlert}</span>
+            <button onClick={() => setGlobalAlert('')} className="font-semibold hover:underline">
+              Chiudi
+            </button>
+          </div>
+        )}
+
         <main className="flex-1 p-6 lg:p-8 max-w-6xl w-full mx-auto">
-          {tab === 'dashboard' && <DashboardPage onNavigate={setTab} />}
-          {tab === 'athletes' && <AthletesPage />}
-          {tab === 'groups' && <GroupsPage />}
-          {tab === 'enroll' && <EnrollFormsPage />}
-          {tab === 'finance' && <FinancePage />}
-          {tab === 'documents' && <DocumentsPage onSeasonRenewed={bootstrap} />}
-          {tab === 'calendar' && <CalendarPage />}
-          {tab === 'governance' && <GovernancePage />}
-          {tab === 'staff' && <StaffPage currentUserRole={me.user.role} />}
-          {tab === 'club' && <ClubSettingsPage onSeasonChanged={bootstrap} />}
+          {safeTab === 'dashboard' && <DashboardPage onNavigate={(t) => allowedNav.some((i) => i.id === t) && setTab(t)} />}
+          {safeTab === 'athletes' && <AthletesPage />}
+          {safeTab === 'groups' && <GroupsPage />}
+          {safeTab === 'enroll' && <EnrollFormsPage />}
+          {safeTab === 'finance' && <FinancePage />}
+          {safeTab === 'documents' && <DocumentsPage onSeasonRenewed={bootstrap} />}
+          {safeTab === 'calendar' && <CalendarPage />}
+          {safeTab === 'governance' && <GovernancePage />}
+          {safeTab === 'staff' && <StaffPage currentUserRole={me.user.role} />}
+          {safeTab === 'club' && <ClubSettingsPage onSeasonChanged={bootstrap} />}
         </main>
       </div>
     </div>

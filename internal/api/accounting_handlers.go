@@ -524,22 +524,34 @@ func (s *Server) handleAssignAthletePackage(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleConsumePackageEntry(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	id := r.PathValue("id")
+	var athleteID string
 	var rem int
-	if err := s.DB.QueryRow(`SELECT remaining_entries FROM athlete_packages WHERE id = ? AND org_id = ?`, id, p.OrgID).Scan(&rem); err != nil {
+	if err := s.DB.QueryRow(`SELECT athlete_id, remaining_entries FROM athlete_packages WHERE id = ? AND org_id = ?`, id, p.OrgID).Scan(&athleteID, &rem); err != nil {
 		writeError(w, http.StatusNotFound, "Abbonamento non trovato")
 		return
 	}
-	if rem <= 0 {
+	if p.Role == "coach" && !s.coachCanAccessAthlete(p, athleteID) {
+		writeError(w, http.StatusForbidden, "Puoi scalare ingressi solo per gli atleti dei tuoi gruppi")
+		return
+	}
+	res, err := s.DB.Exec(`
+		UPDATE athlete_packages
+		SET remaining_entries = remaining_entries - 1,
+		    status = CASE WHEN remaining_entries - 1 <= 0 THEN 'exhausted' ELSE 'active' END
+		WHERE id = ? AND org_id = ? AND remaining_entries > 0
+	`, id, p.OrgID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore aggiornamento abbonamento")
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
 		writeError(w, http.StatusBadRequest, "Nessun ingresso residuo")
 		return
 	}
-	rem--
-	status := "active"
-	if rem == 0 {
-		status = "exhausted"
-	}
-	_, _ = s.DB.Exec(`UPDATE athlete_packages SET remaining_entries = ?, status = ? WHERE id = ? AND org_id = ?`, rem, status, id, p.OrgID)
-	writeJSON(w, http.StatusOK, map[string]any{"remaining_entries": rem, "status": status})
+	var newRem int
+	var status string
+	_ = s.DB.QueryRow(`SELECT remaining_entries, status FROM athlete_packages WHERE id = ? AND org_id = ?`, id, p.OrgID).Scan(&newRem, &status)
+	writeJSON(w, http.StatusOK, map[string]any{"remaining_entries": newRem, "status": status})
 }
 
 type Discount struct {

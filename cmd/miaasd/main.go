@@ -76,6 +76,8 @@ func main() {
 		if err != nil {
 			log.Fatalf("cloud manager init failed: %v", err)
 		}
+		defer tm.Close()
+		tm.StartEvictor(ctx.Done(), 5*time.Minute, 30*time.Minute)
 		httpServer := &http.Server{
 			Addr:              *addr,
 			Handler:           tm,

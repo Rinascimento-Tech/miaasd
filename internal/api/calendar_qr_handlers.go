@@ -264,6 +264,10 @@ func signQRPayload(secret, orgID, athleteID string) string {
 func (s *Server) handleGetAthleteQR(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	athleteID := r.PathValue("id")
+	if p.Role == "coach" && !s.coachCanAccessAthlete(p, athleteID) {
+		writeError(w, http.StatusForbidden, "Permessi insufficienti per questo atleta")
+		return
+	}
 	var name string
 	if err := s.DB.QueryRow(`SELECT first_name || ' ' || last_name FROM athletes WHERE id = ? AND org_id = ?`, athleteID, p.OrgID).Scan(&name); err != nil {
 		writeError(w, http.StatusNotFound, "Atleta non trovato")
@@ -313,6 +317,11 @@ func (s *Server) handleQRCheckinScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if p.Role == "coach" && !s.coachCanAccessAthlete(p, athleteID) {
+		writeError(w, http.StatusForbidden, "Atleta non appartenente ai tuoi gruppi")
+		return
+	}
+
 	var athleteName, medExp string
 	if err := s.DB.QueryRow(`
 		SELECT a.first_name || ' ' || a.last_name,
@@ -351,6 +360,15 @@ func (s *Server) handleQRCheckinScan(w http.ResponseWriter, r *http.Request) {
 	attendanceRecorded := false
 	eventID := cleanStr(req.EventID)
 	if eventID != "" {
+		var evGroupID string
+		if err := s.DB.QueryRow(`SELECT COALESCE(group_id, '') FROM events WHERE id = ? AND org_id = ?`, eventID, p.OrgID).Scan(&evGroupID); err != nil {
+			writeError(w, http.StatusNotFound, "Evento non trovato")
+			return
+		}
+		if p.Role == "coach" && (evGroupID == "" || !s.coachAssignedGroupIDs(p)[evGroupID]) {
+			writeError(w, http.StatusForbidden, "Evento non appartenente ai tuoi gruppi")
+			return
+		}
 		_, err := s.DB.Exec(`
 			INSERT INTO attendances (event_id, athlete_id, status, updated_at)
 			VALUES (?, ?, 'present', ?)

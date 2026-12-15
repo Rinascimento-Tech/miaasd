@@ -285,6 +285,10 @@ func (s *Server) handleDeleteCustomField(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleUpdateAthleteProfile(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	id := r.PathValue("id")
+	if p.Role == "coach" && !s.coachCanAccessAthlete(p, id) {
+		writeError(w, http.StatusForbidden, "Puoi modificare solo gli atleti dei tuoi gruppi")
+		return
+	}
 	var req struct {
 		CustomFields      map[string]string `json:"custom_fields"`
 		SportsNotes       string            `json:"sports_notes"`
@@ -570,13 +574,22 @@ func (s *Server) handleListMembershipCards(w http.ResponseWriter, r *http.Reques
 	}
 	defer rows.Close()
 	now := time.Now().UTC()
-	out := []MembershipCard{}
+	raw := []MembershipCard{}
 	for rows.Next() {
 		var mc MembershipCard
 		if err := rows.Scan(&mc.ID, &mc.SeasonID, &mc.AthleteID, &mc.AthleteName, &mc.TaxCode, &mc.Federation, &mc.CardNumber, &mc.IssuedAt, &mc.ExpiresAt, &mc.Notes); err == nil {
 			mc.Status = computeCardStatus(mc.ExpiresAt, now)
-			out = append(out, mc)
+			raw = append(raw, mc)
 		}
+	}
+	rows.Close()
+
+	out := make([]MembershipCard, 0, len(raw))
+	for _, mc := range raw {
+		if p.Role == "coach" && !s.coachCanAccessAthlete(p, mc.AthleteID) {
+			continue
+		}
+		out = append(out, mc)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

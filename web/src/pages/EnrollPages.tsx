@@ -385,8 +385,14 @@ function SignaturePad({ onChange }: { onChange: (dataUrl: string) => void }) {
   const drawing = useRef(false)
 
   function getPos(e: React.PointerEvent<HTMLCanvasElement>) {
-    const rect = e.currentTarget.getBoundingClientRect()
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top }
+    const c = e.currentTarget
+    const rect = c.getBoundingClientRect()
+    const scaleX = rect.width > 0 ? c.width / rect.width : 1
+    const scaleY = rect.height > 0 ? c.height / rect.height : 1
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    }
   }
 
   function start(e: React.PointerEvent<HTMLCanvasElement>) {

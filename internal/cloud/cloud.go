@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/baldarn/miaasd/internal/api"
+	"github.com/baldarn/miaasd/internal/auth"
 	"github.com/baldarn/miaasd/internal/db"
 	"github.com/baldarn/miaasd/internal/storage"
 )
@@ -31,14 +33,16 @@ const DefaultSaaSTrialDays = 30
 
 // TenantRecord tracks SaaS subscription & trial metadata per club (persisted in tenants.json).
 type TenantRecord struct {
-	Slug           string    `json:"slug"`
-	ClubName       string    `json:"club_name"`
-	OwnerEmail     string    `json:"owner_email"`
-	Plan           string    `json:"plan"` // saas_trial | saas_monthly | saas_yearly
-	CreatedAt      time.Time `json:"created_at"`
-	TrialExpiresAt time.Time `json:"trial_expires_at"`
-	PaidUntil      time.Time `json:"paid_until,omitempty"`
-	Suspended      bool      `json:"suspended,omitempty"`
+	Slug                 string    `json:"slug"`
+	ClubName             string    `json:"club_name"`
+	OwnerEmail           string    `json:"owner_email"`
+	Plan                 string    `json:"plan"` // saas_trial | saas_monthly | saas_yearly
+	CreatedAt            time.Time `json:"created_at"`
+	TrialExpiresAt       time.Time `json:"trial_expires_at"`
+	PaidUntil            time.Time `json:"paid_until,omitempty"`
+	Suspended            bool      `json:"suspended,omitempty"`
+	StripeCustomerID     string    `json:"stripe_customer_id,omitempty"`
+	StripeSubscriptionID string    `json:"stripe_subscription_id,omitempty"`
 }
 
 func (tr TenantRecord) EffectiveStatus(now time.Time) string {
@@ -48,10 +52,26 @@ func (tr TenantRecord) EffectiveStatus(now time.Time) string {
 	if !tr.PaidUntil.IsZero() && now.Before(tr.PaidUntil) {
 		return "active"
 	}
-	if tr.TrialExpiresAt.IsZero() || now.Before(tr.TrialExpiresAt) {
+	if !tr.TrialExpiresAt.IsZero() && now.Before(tr.TrialExpiresAt) {
 		return "trial"
 	}
 	return "expired"
+}
+
+func (tr TenantRecord) DaysRemaining(now time.Time) int {
+	until := tr.TrialExpiresAt
+	if !tr.PaidUntil.IsZero() && tr.PaidUntil.After(until) {
+		until = tr.PaidUntil
+	}
+	if until.IsZero() || !now.Before(until) {
+		return 0
+	}
+	d := until.Sub(now)
+	days := int(d.Hours() / 24)
+	if d%(24*time.Hour) > 0 {
+		days++
+	}
+	return days
 }
 
 // TenantManager routes <slug>.<baseDomain> requests to isolated per-club SQLite databases (MIAASD_MODE=cloud).
@@ -61,6 +81,7 @@ type TenantManager struct {
 	SPAHandler    http.Handler
 	AdminToken    string
 	WebhookSecret string
+	Stripe        StripeConfig
 
 	mu         sync.RWMutex
 	tenants    map[string]*tenantHandle
@@ -70,8 +91,10 @@ type TenantManager struct {
 }
 
 type tenantHandle struct {
-	conn    *sql.DB
-	handler http.Handler
+	conn     *sql.DB
+	handler  http.Handler
+	lastUsed time.Time
+	inFlight int
 }
 
 func NewTenantManager(baseDir, baseDomain, adminToken string, spaHandler http.Handler) (*TenantManager, error) {
@@ -84,12 +107,55 @@ func NewTenantManager(baseDir, baseDomain, adminToken string, spaHandler http.Ha
 		SPAHandler:    spaHandler,
 		AdminToken:    adminToken,
 		WebhookSecret: os.Getenv("CLOUD_WEBHOOK_SECRET"),
+		Stripe:        StripeConfigFromEnv(),
 		tenants:       map[string]*tenantHandle{},
 		records:       map[string]TenantRecord{},
 		signupHits:    map[string][]time.Time{},
 	}
 	tm.loadRecords()
 	return tm, nil
+}
+
+// EvictIdle closes SQLite pools for tenants unused for longer than maxIdle and with no in-flight requests.
+func (tm *TenantManager) EvictIdle(maxIdle time.Duration) int {
+	cutoff := time.Now().UTC().Add(-maxIdle)
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	evicted := 0
+	for slug, th := range tm.tenants {
+		if th.inFlight == 0 && th.lastUsed.Before(cutoff) {
+			_ = th.conn.Close()
+			delete(tm.tenants, slug)
+			evicted++
+		}
+	}
+	return evicted
+}
+
+// StartEvictor runs periodic idle-tenant eviction until stopCh is closed.
+func (tm *TenantManager) StartEvictor(stopCh <-chan struct{}, interval, maxIdle time.Duration) {
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-t.C:
+				tm.EvictIdle(maxIdle)
+			}
+		}
+	}()
+}
+
+// Close shuts down all open tenant SQLite pools cleanly.
+func (tm *TenantManager) Close() {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	for slug, th := range tm.tenants {
+		_ = th.conn.Close()
+		delete(tm.tenants, slug)
+	}
 }
 
 func (tm *TenantManager) recordsPath() string {
@@ -133,18 +199,13 @@ func (tm *TenantManager) getOrOpen(slug string) (*tenantHandle, error) {
 	if !validSlugRe.MatchString(slug) {
 		return nil, fmt.Errorf("invalid tenant slug %q", slug)
 	}
-	tm.mu.RLock()
-	if h, ok := tm.tenants[slug]; ok {
-		tm.mu.RUnlock()
-		return h, nil
-	}
-	tm.mu.RUnlock()
-
 	tm.mu.Lock()
-	defer tm.mu.Unlock()
 	if h, ok := tm.tenants[slug]; ok {
+		h.lastUsed = time.Now().UTC()
+		tm.mu.Unlock()
 		return h, nil
 	}
+	defer tm.mu.Unlock()
 
 	dir := tm.tenantDir(slug)
 	dbPath := filepath.Join(dir, "miaasd.db")
@@ -163,8 +224,9 @@ func (tm *TenantManager) getOrOpen(slug string) (*tenantHandle, error) {
 	}
 	srv := api.NewServer(conn, dbPath, st)
 	th := &tenantHandle{
-		conn:    conn,
-		handler: srv.Routes(tm.SPAHandler),
+		conn:     conn,
+		handler:  srv.Routes(tm.SPAHandler),
+		lastUsed: time.Now().UTC(),
 	}
 	tm.tenants[slug] = th
 	if _, exists := tm.records[slug]; !exists {
@@ -264,15 +326,43 @@ func (tm *TenantManager) ImportBackup(slug string, filename string, data []byte)
 	return err
 }
 
-func (tm *TenantManager) allowSignup(remoteAddr string) bool {
-	ip := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		ip = h
+func clientIPFromRequest(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		if ip := strings.TrimSpace(parts[0]); ip != "" {
+			return ip
+		}
 	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return h
+	}
+	return r.RemoteAddr
+}
+
+func (tm *TenantManager) allowSignup(r *http.Request) bool {
+	ip := clientIPFromRequest(r)
 	now := time.Now().UTC()
 	cutoff := now.Add(-time.Hour)
 	tm.signupMu.Lock()
 	defer tm.signupMu.Unlock()
+	if len(tm.signupHits) > 5000 {
+		for k, hits := range tm.signupHits {
+			kept := hits[:0]
+			for _, ts := range hits {
+				if ts.After(cutoff) {
+					kept = append(kept, ts)
+				}
+			}
+			if len(kept) == 0 {
+				delete(tm.signupHits, k)
+			} else {
+				tm.signupHits[k] = kept
+			}
+		}
+	}
 	kept := tm.signupHits[ip][:0]
 	for _, ts := range tm.signupHits[ip] {
 		if ts.After(cutoff) {
@@ -287,63 +377,208 @@ func (tm *TenantManager) allowSignup(remoteAddr string) bool {
 	return true
 }
 
+func (tm *TenantManager) acquireTenant(slug string) (*tenantHandle, func(), error) {
+	th, err := tm.getOrOpen(slug)
+	if err != nil {
+		return nil, nil, err
+	}
+	tm.mu.Lock()
+	th.inFlight++
+	th.lastUsed = time.Now().UTC()
+	tm.mu.Unlock()
+	release := func() {
+		tm.mu.Lock()
+		th.inFlight--
+		th.lastUsed = time.Now().UTC()
+		tm.mu.Unlock()
+	}
+	return th, release, nil
+}
+func (tm *TenantManager) tenantExists(slug string) bool {
+	if !validSlugRe.MatchString(slug) || slug == "www" || slug == "relay" {
+		return false
+	}
+	tm.mu.RLock()
+	_, ok := tm.records[slug]
+	tm.mu.RUnlock()
+	if ok {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(tm.tenantDir(slug), "miaasd.db"))
+	return err == nil
+}
+
+func (tm *TenantManager) extractTenantSlug(r *http.Request) string {
+	host := strings.ToLower(r.Host)
+	if idx := strings.Index(host, ":"); idx != -1 {
+		host = host[:idx]
+	}
+	if tm.BaseDomain != "" && strings.HasSuffix(host, "."+tm.BaseDomain) {
+		return strings.TrimSuffix(host, "."+tm.BaseDomain)
+	}
+	if s := r.Header.Get("X-MiaASD-Tenant"); s != "" {
+		return strings.ToLower(strings.TrimSpace(s))
+	}
+	return ""
+}
+
+func (tm *TenantManager) handleTenantCloudEndpoints(w http.ResponseWriter, r *http.Request, slug string, th *tenantHandle) bool {
+	if r.URL.Path != "/api/cloud/subscription" && r.URL.Path != "/api/cloud/billing/checkout" && r.URL.Path != "/api/cloud/billing/portal" {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	cookie, err := r.Cookie(auth.SessionCookieName)
+	if err != nil {
+		http.Error(w, `{"error":"Autenticazione richiesta"}`, http.StatusUnauthorized)
+		return true
+	}
+	principal, err := auth.LookupSession(th.conn, cookie.Value)
+	if err != nil {
+		http.Error(w, `{"error":"Sessione scaduta o non valida"}`, http.StatusUnauthorized)
+		return true
+	}
+
+	tm.mu.RLock()
+	rec := tm.records[slug]
+	tm.mu.RUnlock()
+	now := time.Now().UTC()
+
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/cloud/subscription":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"mode":             "cloud",
+			"slug":             slug,
+			"plan":             rec.Plan,
+			"status":           rec.EffectiveStatus(now),
+			"days_remaining":   rec.DaysRemaining(now),
+			"trial_expires_at": rec.TrialExpiresAt.Format(time.RFC3339),
+			"paid_until":       rec.PaidUntil.Format(time.RFC3339),
+			"stripe_enabled":   tm.Stripe.Enabled(),
+			"has_customer":     rec.StripeCustomerID != "",
+		})
+		return true
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/cloud/billing/checkout":
+		if principal.Role != "admin" {
+			http.Error(w, `{"error":"Solo l'amministratore può attivare l'abbonamento"}`, http.StatusForbidden)
+			return true
+		}
+		var req struct {
+			Plan string `json:"plan"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+		checkoutURL, sessionID, err := tm.createStripeCheckoutSession(rec, req.Plan)
+		if err != nil {
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+			return true
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"checkout_url": checkoutURL,
+			"session_id":   sessionID,
+		})
+		return true
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/cloud/billing/portal":
+		if principal.Role != "admin" {
+			http.Error(w, `{"error":"Solo l'amministratore può gestire la fatturazione"}`, http.StatusForbidden)
+			return true
+		}
+		portalURL, err := tm.createStripePortalSession(rec)
+		if err != nil {
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+			return true
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"portal_url": portalURL})
+		return true
+	default:
+		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
+		return true
+	}
+}
+
 func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/healthz" {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"mode":"cloud"}`))
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/cloud/") {
-		tm.handleControlPlane(w, r)
+	// Caddy on-demand TLS check: approves root domain, relay subdomain, and existing tenants
+	if r.Method == http.MethodGet && r.URL.Path == "/api/cloud/tls-ask" {
+		dom := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("domain")))
+		if dom == tm.BaseDomain || dom == "www."+tm.BaseDomain || dom == "relay."+tm.BaseDomain {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if tm.BaseDomain != "" && strings.HasSuffix(dom, ".relay."+tm.BaseDomain) {
+			relaySlug := strings.TrimSuffix(dom, ".relay."+tm.BaseDomain)
+			if validSlugRe.MatchString(relaySlug) {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		}
+		if tm.BaseDomain != "" && strings.HasSuffix(dom, "."+tm.BaseDomain) {
+			slug := strings.TrimSuffix(dom, "."+tm.BaseDomain)
+			if tm.tenantExists(slug) {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		}
+		http.NotFound(w, r)
 		return
 	}
 
-	host := strings.ToLower(r.Host)
-	if idx := strings.Index(host, ":"); idx != -1 {
-		host = host[:idx]
-	}
-	slug := ""
-	if tm.BaseDomain != "" && strings.HasSuffix(host, "."+tm.BaseDomain) {
-		slug = strings.TrimSuffix(host, "."+tm.BaseDomain)
-	} else if s := r.Header.Get("X-MiaASD-Tenant"); s != "" {
-		slug = strings.ToLower(strings.TrimSpace(s))
+	slug := tm.extractTenantSlug(r)
+
+	// Control plane endpoints on root domain (or admin token)
+	if strings.HasPrefix(r.URL.Path, "/api/cloud/") {
+		if slug != "" && (r.URL.Path == "/api/cloud/subscription" || r.URL.Path == "/api/cloud/billing/checkout" || r.URL.Path == "/api/cloud/billing/portal") && r.Header.Get("Authorization") == "" {
+			if !tm.tenantExists(slug) {
+				http.Error(w, `{"error":"Tenant non trovato"}`, http.StatusNotFound)
+				return
+			}
+			th, release, err := tm.acquireTenant(slug)
+			if err != nil {
+				http.Error(w, `{"error":"Tenant non disponibile"}`, http.StatusNotFound)
+				return
+			}
+			defer release()
+			tm.handleTenantCloudEndpoints(w, r, slug, th)
+			return
+		}
+		tm.handleControlPlane(w, r)
+		return
 	}
 
 	if slug == "" {
 		// Root domain SaaS landing & self-service 30-day trial signup page
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, saasSignupHTML, tm.BaseDomain)
+		_, _ = fmt.Fprintf(w, saasSignupHTML, html.EscapeString(tm.BaseDomain))
 		return
 	}
 
-	if !validSlugRe.MatchString(slug) {
-		http.Error(w, "Tenant non valido", http.StatusNotFound)
+	if !tm.tenantExists(slug) {
+		http.Error(w, "Tenant non trovato", http.StatusNotFound)
 		return
 	}
-	tm.mu.RLock()
-	rec, hasRec := tm.records[slug]
-	tm.mu.RUnlock()
-	if !hasRec {
-		if _, err := os.Stat(filepath.Join(tm.tenantDir(slug), "miaasd.db")); err != nil {
-			http.Error(w, "Tenant non trovato", http.StatusNotFound)
-			return
-		}
-	}
 
-	th, err := tm.getOrOpen(slug)
+	th, release, err := tm.acquireTenant(slug)
 	if err != nil {
 		http.Error(w, "Tenant non valido o non disponibile", http.StatusNotFound)
 		return
 	}
+	defer release()
 
 	// Enforce subscription status while ALWAYS allowing backup download (zero lock-in!)
+	tm.mu.RLock()
+	rec, hasRec := tm.records[slug]
+	tm.mu.RUnlock()
 	if hasRec {
 		st := rec.EffectiveStatus(time.Now().UTC())
 		if (st == "expired" || st == "suspended") &&
 			r.Method != http.MethodGet && r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusPaymentRequired)
-			_, _ = w.Write([]byte(`{"error":"Abbonamento Cloud scaduto o sospeso. Puoi comunque scaricare il backup completo dei tuoi dati in qualsiasi momento."}`))
+			_, _ = w.Write([]byte(`{"error":"Abbonamento Cloud scaduto o sospeso. Attiva l'abbonamento o scarica il backup completo dei tuoi dati."}`))
 			return
 		}
 	}
@@ -356,7 +591,7 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 
 	// Public self-service SaaS signup (30-day free trial, no credit card)
 	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/signup" {
-		if !tm.allowSignup(r.RemoteAddr) {
+		if !tm.allowSignup(r) {
 			http.Error(w, `{"error":"Troppe richieste, riprova più tardi"}`, http.StatusTooManyRequests)
 			return
 		}
@@ -370,7 +605,7 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		slug := strings.ToLower(strings.TrimSpace(req.Slug))
-		if !validSlugRe.MatchString(slug) {
+		if !validSlugRe.MatchString(slug) || slug == "www" || slug == "relay" {
 			http.Error(w, `{"error":"Sottodominio non valido (usa 3-40 caratteri: lettere minuscole, numeri e trattini)"}`, http.StatusBadRequest)
 			return
 		}
@@ -409,6 +644,12 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			"status":           "trial",
 			"trial_expires_at": rec.TrialExpiresAt.Format(time.RFC3339),
 		})
+		return
+	}
+
+	// Native Stripe webhook (Stripe-Signature HMAC-SHA256)
+	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/billing/stripe-webhook" {
+		tm.handleStripeWebhook(w, r)
 		return
 	}
 
@@ -542,12 +783,28 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			Slug string `json:"slug"`
 			Plan string `json:"plan"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+			return
+		}
+		slug := strings.ToLower(strings.TrimSpace(req.Slug))
+		tm.mu.RLock()
+		rec, ok := tm.records[slug]
+		tm.mu.RUnlock()
+		if !ok {
+			http.Error(w, `{"error":"tenant not found"}`, http.StatusNotFound)
+			return
+		}
+		checkoutURL, sessionID, err := tm.createStripeCheckoutSession(rec, req.Plan)
+		if err != nil {
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"slug":           req.Slug,
-			"plan":           req.Plan,
-			"stripe_enabled": os.Getenv("STRIPE_SECRET_KEY") != "",
-			"checkout_url":   fmt.Sprintf("https://%s/billing/checkout?slug=%s&plan=%s", tm.BaseDomain, req.Slug, req.Plan),
+			"slug":         slug,
+			"plan":         req.Plan,
+			"checkout_url": checkoutURL,
+			"session_id":   sessionID,
 		})
 
 	default:
@@ -575,5 +832,5 @@ input{border:1px solid #cbd5e1}button{background:#059669;color:#fff;border:0;fon
 const r=await fetch('/api/cloud/signup',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({club_name:club.value,slug:slug.value.toLowerCase(),owner_email:email.value})});
 const d=await r.json();m.style.display='block';
-if(r.ok){m.style.background='#ecfdf5';m.style.color='#065f46';m.innerHTML='Pronto! Apri <a href="'+d.url+'">'+d.url+'</a>';}
+if(r.ok){m.style.background='#ecfdf5';m.style.color='#065f46';m.textContent='Pronto! Apri ';const a=document.createElement('a');a.href=d.url;a.textContent=d.url;m.appendChild(a);}
 else{m.style.background='#fef2f2';m.style.color='#991b1b';m.textContent=d.error||'Errore';}}</script></body></html>`

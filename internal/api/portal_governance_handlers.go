@@ -57,9 +57,16 @@ func (s *Server) handleCreateAnnouncement(w http.ResponseWriter, r *http.Request
 	}
 	an.Title = cleanStr(an.Title)
 	an.Body = cleanStr(an.Body)
+	an.GroupID = cleanStr(an.GroupID)
 	if an.Title == "" || an.Body == "" {
 		writeError(w, http.StatusBadRequest, "Titolo e testo annuncio sono obbligatori")
 		return
+	}
+	if p.Role == "coach" {
+		if an.GroupID == "" || !s.coachAssignedGroupIDs(p)[an.GroupID] {
+			writeError(w, http.StatusForbidden, "Gli allenatori possono pubblicare annunci solo sui propri gruppi")
+			return
+		}
 	}
 	an.ID = newID()
 	an.CreatedBy = p.Name

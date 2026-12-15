@@ -15,7 +15,8 @@ COPY --from=web-builder /internal/web/dist ./internal/web/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/miaasd ./cmd/miaasd
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates && adduser -D -u 1000 miaasd
+RUN apk add --no-cache ca-certificates && adduser -D -u 1000 miaasd \
+    && mkdir -p /var/lib/miaasd && chown 1000:1000 /var/lib/miaasd
 COPY --from=go-builder /out/miaasd /usr/local/bin/miaasd
 USER 1000:1000
 EXPOSE 8080

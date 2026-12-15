@@ -49,6 +49,32 @@ func (s *Server) coachAssignedGroupIDs(p *auth.Principal) map[string]bool {
 	return out
 }
 
+func (s *Server) coachCanAccessAthlete(p *auth.Principal, athleteID string) bool {
+	if p == nil || p.Role != "coach" {
+		return true
+	}
+	allowed := s.coachAssignedGroupIDs(p)
+	if len(allowed) == 0 {
+		return false
+	}
+	rows, err := s.DB.Query(`
+		SELECT gm.group_id FROM group_members gm
+		JOIN groups g ON g.id = gm.group_id
+		WHERE gm.athlete_id = ? AND g.org_id = ?
+	`, athleteID, p.OrgID)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var gid string
+		if err := rows.Scan(&gid); err == nil && allowed[gid] {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleListStaff(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	cat := cleanStr(r.URL.Query().Get("category"))

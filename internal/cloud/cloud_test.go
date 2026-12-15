@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/baldarn/miaasd/internal/db"
 )
@@ -125,5 +127,79 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	tm.ServeHTTP(mutRec, mutReq)
 	if mutRec.Code != http.StatusPaymentRequired {
 		t.Fatalf("expected 402 for suspended tenant mutation, got %d", mutRec.Code)
+	}
+
+	// Caddy on-demand TLS check: approves root and existing tenant, rejects unknown
+	for _, tc := range []struct {
+		dom  string
+		want int
+	}{
+		{"miaasd.it", http.StatusOK},
+		{"asd-nuova.miaasd.it", http.StatusOK},
+		{"sconosciuto.miaasd.it", http.StatusNotFound},
+		{"evil.com", http.StatusNotFound},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/api/cloud/tls-ask?domain="+tc.dom, nil)
+		w := httptest.NewRecorder()
+		tm.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("tls-ask %q = %d, want %d", tc.dom, w.Code, tc.want)
+		}
+	}
+
+	// Stripe Checkout + Stripe Webhook signature verification
+	stripeMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/checkout/sessions" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"cs_test_123","url":"https://checkout.stripe.com/c/pay/cs_test_123"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer stripeMock.Close()
+
+	tm.Stripe = StripeConfig{
+		SecretKey:     "sk_test_123",
+		WebhookSecret: "whsec_stripe_test",
+		PriceMonthly:  "price_monthly_1",
+		PriceYearly:   "price_yearly_1",
+		APIBase:       stripeMock.URL,
+	}
+
+	coReq := httptest.NewRequest(http.MethodPost, "/api/cloud/billing/checkout", bytes.NewBufferString(`{"slug":"asd-nuova","plan":"monthly"}`))
+	coReq.Header.Set("Authorization", "Bearer admin-tok")
+	coRec := httptest.NewRecorder()
+	tm.ServeHTTP(coRec, coReq)
+	if coRec.Code != http.StatusOK {
+		t.Fatalf("stripe checkout = %d: %s", coRec.Code, coRec.Body.String())
+	}
+
+	stripeEvt := []byte(`{"type":"checkout.session.completed","data":{"object":{"client_reference_id":"asd-nuova","customer":"cus_123","subscription":"sub_123","metadata":{"slug":"asd-nuova","plan":"saas_monthly"}}}}`)
+	ts := time.Now().UTC().Unix()
+	mac2 := hmac.New(sha256.New, []byte(tm.Stripe.WebhookSecret))
+	mac2.Write([]byte(fmt.Sprintf("%d.", ts)))
+	mac2.Write(stripeEvt)
+	stripeSig := fmt.Sprintf("t=%d,v1=%s", ts, hex.EncodeToString(mac2.Sum(nil)))
+
+	swReq := httptest.NewRequest(http.MethodPost, "/api/cloud/billing/stripe-webhook", bytes.NewReader(stripeEvt))
+	swReq.Header.Set("Stripe-Signature", stripeSig)
+	swRec := httptest.NewRecorder()
+	tm.ServeHTTP(swRec, swReq)
+	if swRec.Code != http.StatusOK {
+		t.Fatalf("stripe webhook = %d: %s", swRec.Code, swRec.Body.String())
+	}
+
+	// After checkout.session.completed, tenant is active again (no longer 402)
+	mutReq2 := httptest.NewRequest(http.MethodPost, "http://asd-nuova.miaasd.it/api/groups", bytes.NewBufferString(`{"name":"Test"}`))
+	mutReq2.Host = "asd-nuova.miaasd.it"
+	mutRec2 := httptest.NewRecorder()
+	tm.ServeHTTP(mutRec2, mutReq2)
+	if mutRec2.Code == http.StatusPaymentRequired {
+		t.Fatalf("expected active tenant after Stripe webhook, still got 402")
+	}
+
+	// Idle eviction closes open tenant handles cleanly
+	if evicted := tm.EvictIdle(0); evicted == 0 {
+		t.Fatalf("expected at least 1 evicted idle tenant")
 	}
 }

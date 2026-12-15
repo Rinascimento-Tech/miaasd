@@ -1,12 +1,27 @@
-# MiaASD Cloud (SaaS) + MiaASD Relay (Reverse Tunnel HTTPS for self-hosters)
-# Mirrors the confluo-relay Caddy setup (single HTTPS 443 port, flush_interval -1 for upgrades).
+# MiaASD Cloud (SaaS) + MiaASD Relay (Reverse Tunnel HTTPS)
+# Uses Caddy On-Demand TLS backed by /api/cloud/tls-ask so standard caddy:2-alpine
+# automatically provisions Let's Encrypt certificates for every registered tenant subdomain
+# without requiring DNS-01 provider plugins.
 
-miaasd.it, *.miaasd.it {
-	reverse_proxy miaasd-cloud:8080
+{
+	on_demand_tls {
+		ask http://miaasd-cloud:8080/api/cloud/tls-ask
+	}
 }
 
-relay.miaasd.it, *.relay.miaasd.it {
-	reverse_proxy miaasd-relay:8443 {
-		flush_interval -1
+https:// {
+	tls {
+		on_demand
+	}
+
+	@relay host relay.miaasd.it *.relay.miaasd.it
+	handle @relay {
+		reverse_proxy miaasd-relay:8443 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy miaasd-cloud:8080
 	}
 }
