@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net/http"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -19,6 +20,14 @@ type Sheet struct {
 	Name    string
 	Headers []string
 	Rows    [][]string
+}
+
+// BundleAttachment represents a PDF or image file extracted from a ZIP migration bundle.
+type BundleAttachment struct {
+	Path        string
+	Filename    string
+	ContentType string
+	Data        []byte
 }
 
 // ParseFile parses a .csv, .xlsx, or .zip file and returns the first sheet's headers and data rows.
@@ -62,11 +71,90 @@ func ParseWorkbook(filename string, data []byte) ([]Sheet, error) {
 }
 
 const (
-	maxZIPFiles       = 25
-	maxXLSXParts      = 200
-	maxXLSXCols       = 512
-	maxZIPUnpackedSum = 25 << 20 // 25 MiB guard against zip bombs
+	maxZIPFiles              = 25
+	maxXLSXParts             = 200
+	maxXLSXCols              = 512
+	maxZIPUnpackedSum        = 25 << 20 // 25 MiB guard against zip bombs
+	maxZIPAttachments        = 100
+	maxSingleAttachmentBytes = 5 << 20  // 5 MiB per PDF/image
+	maxZIPAttachmentsSum     = 25 << 20 // 25 MiB total unpacked attachments
 )
+
+// ExtractZIPAttachments extracts valid PDF and image attachments from a .zip bundle.
+// For non-ZIP files (e.g. .csv or .xlsx), it returns nil, nil.
+func ExtractZIPAttachments(filename string, data []byte) ([]BundleAttachment, error) {
+	ext := strings.ToLower(filepath.Ext(filename))
+	isZipMagic := len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4
+	if ext == ".xlsx" || (ext != ".zip" && !isZipMagic) {
+		return nil, nil
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, nil
+	}
+	// If this is actually an XLSX workbook (contains xl/workbook.xml), do not treat it as an attachment bundle.
+	for _, f := range zr.File {
+		if strings.EqualFold(strings.ReplaceAll(f.Name, "\\", "/"), "xl/workbook.xml") {
+			return nil, nil
+		}
+	}
+
+	var out []BundleAttachment
+	var totalRead int64
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		cleanPath := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "/")
+		base := filepath.Base(cleanPath)
+		if strings.HasPrefix(base, ".") || strings.HasPrefix(cleanPath, "__MACOSX/") || strings.Contains(cleanPath, "/__MACOSX/") {
+			continue
+		}
+		fext := strings.ToLower(filepath.Ext(base))
+		switch fext {
+		case ".pdf", ".png", ".jpg", ".jpeg", ".webp":
+		default:
+			continue
+		}
+		if len(out) >= maxZIPAttachments {
+			break
+		}
+		remaining := maxZIPAttachmentsSum - totalRead
+		if remaining <= 0 {
+			break
+		}
+		limit := int64(maxSingleAttachmentBytes)
+		if remaining < limit {
+			limit = remaining
+		}
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(rc, limit+1))
+		rc.Close()
+		if err != nil || len(b) == 0 || int64(len(b)) > limit {
+			continue
+		}
+		detected := http.DetectContentType(b)
+		if idx := strings.Index(detected, ";"); idx != -1 {
+			detected = strings.TrimSpace(detected[:idx])
+		}
+		switch detected {
+		case "application/pdf", "image/png", "image/jpeg", "image/webp":
+		default:
+			continue
+		}
+		totalRead += int64(len(b))
+		out = append(out, BundleAttachment{
+			Path:        cleanPath,
+			Filename:    base,
+			ContentType: detected,
+			Data:        b,
+		})
+	}
+	return out, nil
+}
 
 func parseZIPBundle(data []byte) ([]Sheet, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))

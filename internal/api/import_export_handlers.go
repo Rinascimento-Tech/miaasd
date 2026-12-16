@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,13 @@ import (
 	"time"
 
 	"github.com/Rinascimento-Tech/miaasd/internal/migration"
+	"github.com/Rinascimento-Tech/miaasd/internal/storage"
 	"github.com/Rinascimento-Tech/miaasd/internal/tabular"
+)
+
+const (
+	maxImportUploadBytes = 25 << 20 // 25 MiB for multi-file ZIP bundles with PDFs
+	maxDryRunDiffItems   = 100
 )
 
 type importRowError struct {
@@ -21,15 +28,42 @@ type importRowError struct {
 	Message string `json:"message"`
 }
 
+type importFieldDiff struct {
+	Field string `json:"field"`
+	Label string `json:"label"`
+	Old   string `json:"old"`
+	New   string `json:"new"`
+}
+
+type importDiffItem struct {
+	Row               int               `json:"row"`
+	Sheet             string            `json:"sheet,omitempty"`
+	Action            string            `json:"action"` // "create", "update", "skip"
+	AthleteName       string            `json:"athlete_name"`
+	TaxCode           string            `json:"tax_code,omitempty"`
+	Reason            string            `json:"reason,omitempty"`
+	FieldChanges      []importFieldDiff `json:"field_changes,omitempty"`
+	GroupsToAdd       []string          `json:"groups_to_add,omitempty"`
+	MedicalAction     string            `json:"medical_action,omitempty"`
+	MedicalPDF        string            `json:"medical_pdf,omitempty"`
+	InstallmentsToAdd []string          `json:"installments_to_add,omitempty"`
+	ReceiptPDFs       []string          `json:"receipt_pdfs,omitempty"`
+}
+
 type importDryRunSummary struct {
-	AthletesCreate     int `json:"athletes_create"`
-	AthletesUpdate     int `json:"athletes_update"`
-	AthletesSkip       int `json:"athletes_skip"`
-	GroupsCreate       int `json:"groups_create"`
-	MedicalCertsCreate int `json:"medical_certs_create"`
-	OrdersCreate       int `json:"orders_create"`
-	TransactionsCreate int `json:"transactions_create"`
-	LibroSociCreate    int `json:"libro_soci_create"`
+	AthletesCreate     int              `json:"athletes_create"`
+	AthletesUpdate     int              `json:"athletes_update"`
+	AthletesSkip       int              `json:"athletes_skip"`
+	GroupsCreate       int              `json:"groups_create"`
+	MedicalCertsCreate int              `json:"medical_certs_create"`
+	MedicalPDFsAttach  int              `json:"medical_pdfs_attach"`
+	SeasonsCreate      int              `json:"seasons_create"`
+	OrdersCreate       int              `json:"orders_create"`
+	TransactionsCreate int              `json:"transactions_create"`
+	ReceiptPDFsAttach  int              `json:"receipt_pdfs_attach"`
+	LibroSociCreate    int              `json:"libro_soci_create"`
+	DiffItems          []importDiffItem `json:"diff_items"`
+	DiffTotal          int              `json:"diff_total"`
 }
 
 func (s *Server) handleListImportPresets(w http.ResponseWriter, _ *http.Request) {
@@ -38,8 +72,8 @@ func (s *Server) handleListImportPresets(w http.ResponseWriter, _ *http.Request)
 
 func (s *Server) handleImportPreview(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+64*1024)
-	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportUploadBytes+64*1024)
+	if err := r.ParseMultipartForm(maxImportUploadBytes); err != nil {
 		writeError(w, http.StatusBadRequest, "File troppo grande o richiesta non valida")
 		return
 	}
@@ -66,8 +100,8 @@ func (s *Server) handleImportPreview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	data, err := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
-	if err != nil || len(data) == 0 || len(data) > maxUploadBytes {
+	data, err := io.ReadAll(io.LimitReader(file, maxImportUploadBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxImportUploadBytes {
 		writeError(w, http.StatusBadRequest, "Errore lettura file")
 		return
 	}
@@ -97,8 +131,26 @@ func (s *Server) handleImportPreview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type existingAthleteSnapshot struct {
+	ID              string
+	FirstName       string
+	LastName        string
+	TaxCode         string
+	BirthDate       string
+	Email           string
+	Phone           string
+	Address         string
+	GuardianName    string
+	GuardianTaxCode string
+	GuardianEmail   string
+	GuardianPhone   string
+	Notes           string
+}
+
 func (s *Server) computeImportDryRun(orgID string, parsed *migration.ParseResult, duplicateMode string, importFees, importLibroSoci bool) (importDryRunSummary, []importRowError) {
-	summary := importDryRunSummary{}
+	summary := importDryRunSummary{
+		DiffItems: []importDiffItem{},
+	}
 	errs := make([]importRowError, 0, len(parsed.Errors))
 	for _, e := range parsed.Errors {
 		errs = append(errs, importRowError{Row: e.Row, Sheet: e.Sheet, Message: e.Message})
@@ -107,68 +159,173 @@ func (s *Server) computeImportDryRun(orgID string, parsed *migration.ParseResult
 
 	existingByCF := s.loadExistingAthletesByCF(orgID)
 	seasonID, _ := s.activeSeasonID(orgID)
+	existingSeasons := s.loadExistingSeasons(orgID)
+	plannedSeasons := map[string]bool{}
 	existingGroups := s.loadExistingGroups(orgID, seasonID)
 	plannedGroups := map[string]bool{}
 	seenCF := map[string]bool{}
 
+	addDiff := func(item importDiffItem) {
+		summary.DiffTotal++
+		if len(summary.DiffItems) < maxDryRunDiffItems {
+			summary.DiffItems = append(summary.DiffItems, item)
+		}
+	}
+
 	for _, rec := range parsed.Records {
+		athleteName := strings.TrimSpace(rec.FirstName + " " + rec.LastName)
 		if rec.TaxCode != "" && seenCF[rec.TaxCode] {
 			errs = append(errs, importRowError{Row: rec.Row, Sheet: rec.Sheet, Message: fmt.Sprintf("CF duplicato nel file (%s)", rec.TaxCode)})
 			summary.AthletesSkip++
+			addDiff(importDiffItem{
+				Row:         rec.Row,
+				Sheet:       rec.Sheet,
+				Action:      "skip",
+				AthleteName: athleteName,
+				TaxCode:     rec.TaxCode,
+				Reason:      "CF duplicato nel file",
+			})
 			continue
 		}
 		if rec.TaxCode != "" {
 			seenCF[rec.TaxCode] = true
 		}
 
-		existingID, exists := existingByCF[rec.TaxCode]
+		diff := importDiffItem{
+			Row:         rec.Row,
+			Sheet:       rec.Sheet,
+			AthleteName: athleteName,
+			TaxCode:     rec.TaxCode,
+		}
+
+		existing, exists := existingByCF[rec.TaxCode]
+		existingID := ""
 		if rec.TaxCode != "" && exists {
 			if duplicateMode == "skip" {
 				summary.AthletesSkip++
+				diff.Action = "skip"
+				diff.Reason = "CF già presente (modalità salta)"
+				addDiff(diff)
 				continue
 			}
+			existingID = existing.ID
 			summary.AthletesUpdate++
+			diff.Action = "update"
+			diff.FieldChanges = computeAthleteFieldDiffs(existing, rec)
 		} else {
-			existingID = ""
 			summary.AthletesCreate++
+			diff.Action = "create"
 		}
 
+		// Medical certificate & PDF
+		var targetMedCertID string
+		var targetMedHasAttachment bool
 		if rec.MedicalExpiresAt != "" {
-			alreadyHasMed := false
 			if existingID != "" {
-				var c int
-				if err := s.DB.QueryRow(`SELECT COUNT(*) FROM medical_certificates WHERE org_id = ? AND athlete_id = ? AND expires_at = ?`, orgID, existingID, rec.MedicalExpiresAt).Scan(&c); err == nil && c > 0 {
-					alreadyHasMed = true
+				var attID string
+				if err := s.DB.QueryRow(`SELECT id, attachment_id FROM medical_certificates WHERE org_id = ? AND athlete_id = ? AND expires_at = ? LIMIT 1`,
+					orgID, existingID, rec.MedicalExpiresAt).Scan(&targetMedCertID, &attID); err == nil {
+					targetMedHasAttachment = attID != ""
 				}
 			}
-			if !alreadyHasMed {
+			if targetMedCertID == "" {
 				summary.MedicalCertsCreate++
+				diff.MedicalAction = fmt.Sprintf("Nuovo certificato (%s, scad. %s)", medicalTypeLabel(rec.MedicalType), rec.MedicalExpiresAt)
+			}
+		} else if existingID != "" && rec.MedicalAttachment != nil {
+			var attID string
+			if err := s.DB.QueryRow(`SELECT id, attachment_id FROM medical_certificates WHERE org_id = ? AND athlete_id = ? ORDER BY expires_at DESC, created_at DESC LIMIT 1`,
+				orgID, existingID).Scan(&targetMedCertID, &attID); err == nil {
+				targetMedHasAttachment = attID != ""
 			}
 		}
+
+		if rec.MedicalAttachment != nil {
+			if targetMedCertID == "" && rec.MedicalExpiresAt == "" {
+				summary.MedicalCertsCreate++
+				diff.MedicalAction = "Nuovo certificato da PDF"
+			}
+			if !targetMedHasAttachment {
+				summary.MedicalPDFsAttach++
+				diff.MedicalPDF = rec.MedicalAttachment.Filename
+				if diff.MedicalAction == "" {
+					diff.MedicalAction = "Allega PDF a certificato esistente"
+				}
+			}
+		}
+
+		// Groups
 		if seasonID != "" {
 			for _, g := range rec.Groups {
-				key := strings.ToLower(strings.TrimSpace(g))
-				if key != "" && existingGroups[key] == "" && !plannedGroups[key] {
-					plannedGroups[key] = true
-					summary.GroupsCreate++
+				gTrim := strings.TrimSpace(g)
+				key := strings.ToLower(gTrim)
+				if key != "" {
+					diff.GroupsToAdd = append(diff.GroupsToAdd, gTrim)
+					if existingGroups[key] == "" && !plannedGroups[key] {
+						plannedGroups[key] = true
+						summary.GroupsCreate++
+					}
 				}
 			}
 		}
-		if importFees && rec.Fee != nil && rec.Fee.AmountCents > 0 && seasonID != "" {
-			alreadyHasOrder := false
-			if existingID != "" {
-				var c int
-				if err := s.DB.QueryRow(`SELECT COUNT(*) FROM orders WHERE org_id = ? AND season_id = ? AND athlete_id = ? AND title = ? AND amount_cents = ?`, orgID, seasonID, existingID, rec.Fee.Title, rec.Fee.AmountCents).Scan(&c); err == nil && c > 0 {
-					alreadyHasOrder = true
+
+		// Historical installments, orders, transactions & receipt PDFs
+		if importFees {
+			for _, fee := range rec.AllFees() {
+				if fee.AmountCents <= 0 {
+					continue
+				}
+				targetSeasonID := seasonID
+				if sName := strings.TrimSpace(fee.Season); sName != "" {
+					sKey := strings.ToLower(sName)
+					if sid, ok := existingSeasons[sKey]; ok {
+						targetSeasonID = sid
+					} else {
+						targetSeasonID = ""
+						if !plannedSeasons[sKey] {
+							plannedSeasons[sKey] = true
+							summary.SeasonsCreate++
+						}
+					}
+				}
+				if targetSeasonID == "" && strings.TrimSpace(fee.Season) == "" {
+					continue
+				}
+
+				var existingOrderID string
+				if existingID != "" && targetSeasonID != "" {
+					existingOrderID = s.findExistingOrderID(s.DB, orgID, targetSeasonID, existingID, fee)
+				}
+				if existingOrderID == "" {
+					summary.OrdersCreate++
+					if fee.PaidCents > 0 {
+						summary.TransactionsCreate++
+					}
+					diff.InstallmentsToAdd = append(diff.InstallmentsToAdd, formatInstallmentSummary(fee, false))
+				} else if fee.PaidCents > 0 {
+					if !s.transactionExists(s.DB, orgID, existingOrderID, fee) {
+						summary.TransactionsCreate++
+						diff.InstallmentsToAdd = append(diff.InstallmentsToAdd, formatInstallmentSummary(fee, true))
+					}
 				}
 			}
-			if !alreadyHasOrder {
-				summary.OrdersCreate++
-				if rec.Fee.PaidCents > 0 {
-					summary.TransactionsCreate++
+
+			for _, rAtt := range rec.ReceiptAttachments {
+				alreadyHas := false
+				if existingID != "" {
+					var c int
+					if err := s.DB.QueryRow(`SELECT COUNT(*) FROM attachments WHERE org_id = ? AND entity_type = 'athlete_document' AND entity_id = ? AND filename = ?`,
+						orgID, existingID, sanitizeFilename(rAtt.Filename)).Scan(&c); err == nil && c > 0 {
+						alreadyHas = true
+					}
+				}
+				if !alreadyHas {
+					summary.ReceiptPDFsAttach++
+					diff.ReceiptPDFs = append(diff.ReceiptPDFs, rAtt.Filename)
 				}
 			}
 		}
+
 		if importLibroSoci && rec.LibroSoci != nil {
 			alreadyHasLS := false
 			if existingID != "" || rec.TaxCode != "" {
@@ -181,24 +338,151 @@ func (s *Server) computeImportDryRun(orgID string, parsed *migration.ParseResult
 				summary.LibroSociCreate++
 			}
 		}
+
+		addDiff(diff)
 	}
 
 	return summary, errs
 }
 
-func (s *Server) loadExistingAthletesByCF(orgID string) map[string]string {
-	existingByCF := map[string]string{}
-	exRows, err := s.DB.Query(`SELECT id, tax_code FROM athletes WHERE org_id = ? AND status = 'active' AND tax_code != ''`, orgID)
+func computeAthleteFieldDiffs(old existingAthleteSnapshot, rec migration.CanonicalRecord) []importFieldDiff {
+	var changes []importFieldDiff
+	add := func(field, label, oldVal, newVal string, allowEmpty bool) {
+		if !allowEmpty && newVal == "" {
+			return
+		}
+		if strings.TrimSpace(oldVal) != strings.TrimSpace(newVal) {
+			changes = append(changes, importFieldDiff{
+				Field: field,
+				Label: label,
+				Old:   oldVal,
+				New:   newVal,
+			})
+		}
+	}
+	add("first_name", "Nome", old.FirstName, rec.FirstName, true)
+	add("last_name", "Cognome", old.LastName, rec.LastName, true)
+	add("birth_date", "Data nascita", old.BirthDate, rec.BirthDate, false)
+	add("email", "Email", old.Email, rec.Email, false)
+	add("phone", "Telefono", old.Phone, rec.Phone, false)
+	add("address", "Indirizzo", old.Address, rec.Address, false)
+	add("guardian_name", "Tutore", old.GuardianName, rec.GuardianName, false)
+	add("guardian_tax_code", "CF Tutore", old.GuardianTaxCode, rec.GuardianTaxCode, false)
+	add("guardian_email", "Email Tutore", old.GuardianEmail, rec.GuardianEmail, false)
+	add("guardian_phone", "Tel. Tutore", old.GuardianPhone, rec.GuardianPhone, false)
+	add("notes", "Note", old.Notes, rec.Notes, false)
+	return changes
+}
+
+func medicalTypeLabel(t string) string {
+	if t == "agonistico" {
+		return "Agonistico"
+	}
+	return "Non agonistico"
+}
+
+func formatEuroCents(cents int) string {
+	eur := cents / 100
+	rem := cents % 100
+	if rem < 0 {
+		rem = -rem
+	}
+	return fmt.Sprintf("€ %d,%02d", eur, rem)
+}
+
+func formatInstallmentSummary(fee migration.FeeRecord, txOnly bool) string {
+	var parts []string
+	prefix := fee.Title
+	if fee.Season != "" {
+		prefix = "[" + fee.Season + "] " + prefix
+	}
+	if txOnly {
+		parts = append(parts, "Pagamento "+prefix)
+	} else {
+		parts = append(parts, prefix)
+	}
+	parts = append(parts, formatEuroCents(fee.AmountCents))
+	if fee.PaidCents > 0 {
+		if fee.PaidCents >= fee.AmountCents {
+			parts = append(parts, "Pagato")
+		} else {
+			parts = append(parts, "Versato "+formatEuroCents(fee.PaidCents))
+		}
+	} else if fee.DueDate != "" {
+		parts = append(parts, "Scad. "+fee.DueDate)
+	}
+	if fee.ReceiptNumber != "" {
+		parts = append(parts, "Ric. "+fee.ReceiptNumber)
+	}
+	return strings.Join(parts, " · ")
+}
+
+type sqlQueryRower interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func (s *Server) findExistingOrderID(q sqlQueryRower, orgID, seasonID, athleteID string, fee migration.FeeRecord) string {
+	var id string
+	if fee.DueDate != "" {
+		_ = q.QueryRow(`SELECT id FROM orders WHERE org_id = ? AND season_id = ? AND athlete_id = ? AND title = ? AND amount_cents = ? AND due_date = ? LIMIT 1`,
+			orgID, seasonID, athleteID, fee.Title, fee.AmountCents, fee.DueDate).Scan(&id)
+		return id
+	}
+	_ = q.QueryRow(`SELECT id FROM orders WHERE org_id = ? AND season_id = ? AND athlete_id = ? AND title = ? AND amount_cents = ? LIMIT 1`,
+		orgID, seasonID, athleteID, fee.Title, fee.AmountCents).Scan(&id)
+	return id
+}
+
+func (s *Server) transactionExists(q sqlQueryRower, orgID, orderID string, fee migration.FeeRecord) bool {
+	if fee.ReceiptNumber != "" {
+		var c int
+		if err := q.QueryRow(`SELECT COUNT(*) FROM transactions WHERE org_id = ? AND order_id = ? AND receipt_number = ?`,
+			orgID, orderID, fee.ReceiptNumber).Scan(&c); err == nil && c > 0 {
+			return true
+		}
+	}
+	var c int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM transactions WHERE org_id = ? AND order_id = ? AND amount_cents = ? AND (? = '' OR paid_at = ?)`,
+		orgID, orderID, fee.PaidCents, fee.PaidAt, fee.PaidAt).Scan(&c); err == nil && c > 0 {
+		return true
+	}
+	return false
+}
+
+func (s *Server) loadExistingAthletesByCF(orgID string) map[string]existingAthleteSnapshot {
+	existingByCF := map[string]existingAthleteSnapshot{}
+	exRows, err := s.DB.Query(`
+		SELECT id, first_name, last_name, tax_code, birth_date, email, phone, address,
+		       guardian_name, guardian_tax_code, guardian_email, guardian_phone, notes
+		FROM athletes WHERE org_id = ? AND status = 'active' AND tax_code != ''
+	`, orgID)
 	if err == nil {
 		for exRows.Next() {
-			var id, cf string
-			if err := exRows.Scan(&id, &cf); err == nil {
-				existingByCF[strings.ToUpper(strings.TrimSpace(cf))] = id
+			var snap existingAthleteSnapshot
+			if err := exRows.Scan(&snap.ID, &snap.FirstName, &snap.LastName, &snap.TaxCode, &snap.BirthDate,
+				&snap.Email, &snap.Phone, &snap.Address, &snap.GuardianName, &snap.GuardianTaxCode,
+				&snap.GuardianEmail, &snap.GuardianPhone, &snap.Notes); err == nil {
+				existingByCF[strings.ToUpper(strings.TrimSpace(snap.TaxCode))] = snap
 			}
 		}
 		exRows.Close()
 	}
 	return existingByCF
+}
+
+func (s *Server) loadExistingSeasons(orgID string) map[string]string {
+	seasonsByName := map[string]string{}
+	rows, err := s.DB.Query(`SELECT id, name FROM seasons WHERE org_id = ?`, orgID)
+	if err == nil {
+		for rows.Next() {
+			var id, name string
+			if err := rows.Scan(&id, &name); err == nil {
+				seasonsByName[strings.ToLower(strings.TrimSpace(name))] = id
+			}
+		}
+		rows.Close()
+	}
+	return seasonsByName
 }
 
 func (s *Server) loadExistingGroups(orgID, seasonID string) map[string]string {
@@ -221,8 +505,8 @@ func (s *Server) loadExistingGroups(orgID, seasonID string) map[string]string {
 
 func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+64*1024)
-	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportUploadBytes+64*1024)
+	if err := r.ParseMultipartForm(maxImportUploadBytes); err != nil {
 		writeError(w, http.StatusBadRequest, "File troppo grande o richiesta non valida")
 		return
 	}
@@ -249,8 +533,8 @@ func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 	importFees := r.FormValue("import_fees") != "false"
 	importLibroSoci := r.FormValue("import_libro_soci") != "false"
 
-	data, err := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
-	if err != nil || len(data) == 0 || len(data) > maxUploadBytes {
+	data, err := io.ReadAll(io.LimitReader(file, maxImportUploadBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxImportUploadBytes {
 		writeError(w, http.StatusBadRequest, "Errore lettura file")
 		return
 	}
@@ -261,7 +545,7 @@ func (s *Server) handleImportCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.commitParsedImport(p.OrgID, parsed, duplicateMode, importFees, importLibroSoci)
+	res, err := s.commitParsedImport(r.Context(), p.OrgID, parsed, duplicateMode, importFees, importLibroSoci)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore durante l'importazione (transazione annullata): "+err.Error())
 		return
@@ -276,8 +560,11 @@ type importCommitResult struct {
 	Skipped             int              `json:"skipped"`
 	GroupsCreated       int              `json:"groups_created"`
 	MedicalCertsCreated int              `json:"medical_certs_created"`
+	MedicalPDFsAttached int              `json:"medical_pdfs_attached"`
+	SeasonsCreated      int              `json:"seasons_created"`
 	OrdersCreated       int              `json:"orders_created"`
 	TransactionsCreated int              `json:"transactions_created"`
+	ReceiptPDFsAttached int              `json:"receipt_pdfs_attached"`
 	LibroSociCreated    int              `json:"libro_soci_created"`
 	PresetID            string           `json:"preset_id"`
 	PresetName          string           `json:"preset_name"`
@@ -285,16 +572,35 @@ type importCommitResult struct {
 	Errors              []importRowError `json:"errors"`
 }
 
-func (s *Server) commitParsedImport(orgID string, parsed *migration.ParseResult, duplicateMode string, importFees, importLibroSoci bool) (*importCommitResult, error) {
+func (s *Server) commitParsedImport(ctx context.Context, orgID string, parsed *migration.ParseResult, duplicateMode string, importFees, importLibroSoci bool) (*importCommitResult, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return nil, err
 	}
+	var store storage.Store
+	var writtenStorageKeys []string
 	defer func() {
 		if tx != nil {
 			_ = tx.Rollback()
+			if store != nil {
+				for _, key := range writtenStorageKeys {
+					_ = store.Delete(ctx, key)
+				}
+			}
 		}
 	}()
+
+	getStore := func() (storage.Store, error) {
+		if store != nil {
+			return store, nil
+		}
+		st, err := s.ensureStore()
+		if err != nil {
+			return nil, err
+		}
+		store = st
+		return store, nil
+	}
 
 	existingByCF := map[string]string{}
 	exRows, err := tx.Query(`SELECT id, tax_code FROM athletes WHERE org_id = ? AND status = 'active' AND tax_code != ''`, orgID)
@@ -324,6 +630,25 @@ func (s *Server) commitParsedImport(orgID string, parsed *migration.ParseResult,
 			return nil, fmt.Errorf("lettura ultima stagione: %w", err)
 		}
 	}
+
+	seasonsByName := map[string]string{}
+	sRows, err := tx.Query(`SELECT id, name FROM seasons WHERE org_id = ?`, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("lettura stagioni esistenti: %w", err)
+	}
+	for sRows.Next() {
+		var id, name string
+		if err := sRows.Scan(&id, &name); err != nil {
+			sRows.Close()
+			return nil, fmt.Errorf("scansione stagioni esistenti: %w", err)
+		}
+		seasonsByName[strings.ToLower(strings.TrimSpace(name))] = id
+	}
+	if err := sRows.Err(); err != nil {
+		sRows.Close()
+		return nil, fmt.Errorf("iterazione stagioni esistenti: %w", err)
+	}
+	sRows.Close()
 
 	groupsByName := map[string]string{}
 	if seasonID != "" {
@@ -418,24 +743,80 @@ func (s *Server) commitParsedImport(orgID string, parsed *migration.ParseResult,
 			out.Created++
 		}
 
-		// Medical certificate (avoid duplicate entry with identical expiry date)
+		// Medical certificate & optional PDF attachment
+		var targetMedCertID string
+		var targetMedAttachmentID string
 		if rec.MedicalExpiresAt != "" {
-			var existingMed int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM medical_certificates WHERE org_id = ? AND athlete_id = ? AND expires_at = ?`, orgID, athleteID, rec.MedicalExpiresAt).Scan(&existingMed); err != nil {
-				return nil, fmt.Errorf("riga %d verifica certificato medico: %w", rec.Row, err)
+			errMed := tx.QueryRow(`SELECT id, attachment_id FROM medical_certificates WHERE org_id = ? AND athlete_id = ? AND expires_at = ? LIMIT 1`,
+				orgID, athleteID, rec.MedicalExpiresAt).Scan(&targetMedCertID, &targetMedAttachmentID)
+			if errMed != nil && !errors.Is(errMed, sql.ErrNoRows) {
+				return nil, fmt.Errorf("riga %d verifica certificato medico: %w", rec.Row, errMed)
 			}
-			if existingMed == 0 {
+			if targetMedCertID == "" {
 				medType := rec.MedicalType
 				if medType == "" {
 					medType = "non_agonistico"
 				}
+				targetMedCertID = newID()
 				if _, err := tx.Exec(`
 					INSERT INTO medical_certificates (id, org_id, athlete_id, cert_type, issued_at, expires_at, created_at)
 					VALUES (?, ?, ?, ?, ?, ?, ?)
-				`, newID(), orgID, athleteID, medType, rec.MedicalIssuedAt, rec.MedicalExpiresAt, now); err != nil {
+				`, targetMedCertID, orgID, athleteID, medType, rec.MedicalIssuedAt, rec.MedicalExpiresAt, now); err != nil {
 					return nil, fmt.Errorf("riga %d certificato medico: %w", rec.Row, err)
 				}
 				out.MedicalCertsCreated++
+			}
+		} else if rec.MedicalAttachment != nil {
+			errMed := tx.QueryRow(`SELECT id, attachment_id FROM medical_certificates WHERE org_id = ? AND athlete_id = ? ORDER BY expires_at DESC, created_at DESC LIMIT 1`,
+				orgID, athleteID).Scan(&targetMedCertID, &targetMedAttachmentID)
+			if errMed != nil && !errors.Is(errMed, sql.ErrNoRows) {
+				return nil, fmt.Errorf("riga %d ricerca certificato medico per PDF: %w", rec.Row, errMed)
+			}
+			if targetMedCertID == "" {
+				medType := rec.MedicalType
+				if medType == "" {
+					medType = "non_agonistico"
+				}
+				targetMedCertID = newID()
+				if _, err := tx.Exec(`
+					INSERT INTO medical_certificates (id, org_id, athlete_id, cert_type, issued_at, expires_at, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?)
+				`, targetMedCertID, orgID, athleteID, medType, rec.MedicalIssuedAt, "", now); err != nil {
+					return nil, fmt.Errorf("riga %d creazione certificato medico per PDF: %w", rec.Row, err)
+				}
+				out.MedicalCertsCreated++
+			}
+		}
+
+		if rec.MedicalAttachment != nil && targetMedCertID != "" && targetMedAttachmentID == "" {
+			st, err := getStore()
+			if err != nil {
+				return nil, fmt.Errorf("riga %d storage allegati non disponibile: %w", rec.Row, err)
+			}
+			ext, ok := allowedContentType("medical_certificate", rec.MedicalAttachment.ContentType)
+			if ok {
+				attID := newID()
+				fname := sanitizeFilename(rec.MedicalAttachment.Filename)
+				storageKey := fmt.Sprintf("%s/medical_certificate/%s%s", orgID, attID, ext)
+				size, err := st.Put(ctx, storageKey, bytes.NewReader(rec.MedicalAttachment.Data), rec.MedicalAttachment.ContentType)
+				if err != nil {
+					return nil, fmt.Errorf("riga %d salvataggio PDF medico %q: %w", rec.Row, fname, err)
+				}
+				writtenStorageKeys = append(writtenStorageKeys, storageKey)
+				label := rec.MedicalAttachment.Label
+				if label == "" {
+					label = "Certificato medico"
+				}
+				if _, err := tx.Exec(`
+					INSERT INTO attachments (id, org_id, entity_type, entity_id, filename, content_type, size_bytes, storage_key, label, created_at)
+					VALUES (?, ?, 'medical_certificate', ?, ?, ?, ?, ?, ?, ?)
+				`, attID, orgID, targetMedCertID, fname, rec.MedicalAttachment.ContentType, size, storageKey, label, now); err != nil {
+					return nil, fmt.Errorf("riga %d registrazione allegato medico: %w", rec.Row, err)
+				}
+				if _, err := tx.Exec(`UPDATE medical_certificates SET attachment_id = ? WHERE id = ? AND org_id = ?`, attID, targetMedCertID, orgID); err != nil {
+					return nil, fmt.Errorf("riga %d collegamento PDF medico: %w", rec.Row, err)
+				}
+				out.MedicalPDFsAttached++
 			}
 		}
 
@@ -465,41 +846,101 @@ func (s *Server) commitParsedImport(orgID string, parsed *migration.ParseResult,
 			}
 		}
 
-		// Optional fees / orders / transactions (deduplicated per athlete+season+title+amount)
-		if importFees && rec.Fee != nil && rec.Fee.AmountCents > 0 && seasonID != "" {
-			var existingOrderID string
-			errOrd := tx.QueryRow(`SELECT id FROM orders WHERE org_id = ? AND season_id = ? AND athlete_id = ? AND title = ? AND amount_cents = ? LIMIT 1`,
-				orgID, seasonID, athleteID, rec.Fee.Title, rec.Fee.AmountCents).Scan(&existingOrderID)
-			if errOrd != nil && !errors.Is(errOrd, sql.ErrNoRows) {
-				return nil, fmt.Errorf("riga %d verifica quota: %w", rec.Row, errOrd)
-			}
-			if existingOrderID == "" {
-				orderID := newID()
-				if _, err := tx.Exec(`
-					INSERT INTO orders (id, org_id, season_id, athlete_id, title, amount_cents, due_date, notes, created_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-				`, orderID, orgID, seasonID, athleteID, rec.Fee.Title, rec.Fee.AmountCents, rec.Fee.DueDate, rec.Fee.Notes, now); err != nil {
-					return nil, fmt.Errorf("riga %d creazione quota: %w", rec.Row, err)
+		// Historical installments, orders, payment receipts, and receipt PDFs
+		if importFees {
+			for _, fee := range rec.AllFees() {
+				if fee.AmountCents <= 0 {
+					continue
 				}
-				out.OrdersCreated++
+				targetSeasonID := seasonID
+				if sName := strings.TrimSpace(fee.Season); sName != "" {
+					sKey := strings.ToLower(sName)
+					if sid, ok := seasonsByName[sKey]; ok {
+						targetSeasonID = sid
+					} else {
+						sid = newID()
+						if _, err := tx.Exec(`
+							INSERT INTO seasons (id, org_id, name, is_active, created_at)
+							VALUES (?, ?, ?, 0, ?)
+						`, sid, orgID, sName, now); err != nil {
+							return nil, fmt.Errorf("riga %d creazione stagione storica %q: %w", rec.Row, sName, err)
+						}
+						seasonsByName[sKey] = sid
+						targetSeasonID = sid
+						out.SeasonsCreated++
+					}
+				}
+				if targetSeasonID == "" {
+					continue
+				}
 
-				if rec.Fee.PaidCents > 0 {
-					paidAt := rec.Fee.PaidAt
+				orderID := s.findExistingOrderID(tx, orgID, targetSeasonID, athleteID, fee)
+				if orderID == "" {
+					orderID = newID()
+					if _, err := tx.Exec(`
+						INSERT INTO orders (id, org_id, season_id, athlete_id, title, amount_cents, due_date, notes, created_at)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+					`, orderID, orgID, targetSeasonID, athleteID, fee.Title, fee.AmountCents, fee.DueDate, fee.Notes, now); err != nil {
+						return nil, fmt.Errorf("riga %d creazione quota: %w", rec.Row, err)
+					}
+					out.OrdersCreated++
+				}
+
+				if fee.PaidCents > 0 && !s.transactionExists(tx, orgID, orderID, fee) {
+					paidAt := fee.PaidAt
 					if paidAt == "" {
 						paidAt = time.Now().UTC().Format("2006-01-02")
 					}
-					method := rec.Fee.Method
+					method := fee.Method
 					if method == "" {
 						method = "bonifico"
 					}
 					if _, err := tx.Exec(`
 						INSERT INTO transactions (id, org_id, order_id, amount_cents, method, paid_at, receipt_number, notes, created_at)
 						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-					`, newID(), orgID, orderID, rec.Fee.PaidCents, method, paidAt, rec.Fee.ReceiptNumber, rec.Fee.Notes, now); err != nil {
+					`, newID(), orgID, orderID, fee.PaidCents, method, paidAt, fee.ReceiptNumber, fee.Notes, now); err != nil {
 						return nil, fmt.Errorf("riga %d registrazione pagamento: %w", rec.Row, err)
 					}
 					out.TransactionsCreated++
 				}
+			}
+
+			for _, rAtt := range rec.ReceiptAttachments {
+				fname := sanitizeFilename(rAtt.Filename)
+				var existsAtt int
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM attachments WHERE org_id = ? AND entity_type = 'athlete_document' AND entity_id = ? AND filename = ?`,
+					orgID, athleteID, fname).Scan(&existsAtt); err != nil {
+					return nil, fmt.Errorf("riga %d verifica allegato ricevuta: %w", rec.Row, err)
+				}
+				if existsAtt > 0 {
+					continue
+				}
+				st, err := getStore()
+				if err != nil {
+					return nil, fmt.Errorf("riga %d storage allegati non disponibile: %w", rec.Row, err)
+				}
+				ext, ok := allowedContentType("athlete_document", rAtt.ContentType)
+				if !ok {
+					continue
+				}
+				attID := newID()
+				storageKey := fmt.Sprintf("%s/athlete_document/%s%s", orgID, attID, ext)
+				size, err := st.Put(ctx, storageKey, bytes.NewReader(rAtt.Data), rAtt.ContentType)
+				if err != nil {
+					return nil, fmt.Errorf("riga %d salvataggio PDF ricevuta %q: %w", rec.Row, fname, err)
+				}
+				writtenStorageKeys = append(writtenStorageKeys, storageKey)
+				label := rAtt.Label
+				if label == "" {
+					label = "Ricevuta pagamento"
+				}
+				if _, err := tx.Exec(`
+					INSERT INTO attachments (id, org_id, entity_type, entity_id, filename, content_type, size_bytes, storage_key, label, created_at)
+					VALUES (?, ?, 'athlete_document', ?, ?, ?, ?, ?, ?, ?)
+				`, attID, orgID, athleteID, fname, rAtt.ContentType, size, storageKey, label, now); err != nil {
+					return nil, fmt.Errorf("riga %d registrazione PDF ricevuta: %w", rec.Row, err)
+				}
+				out.ReceiptPDFsAttached++
 			}
 		}
 

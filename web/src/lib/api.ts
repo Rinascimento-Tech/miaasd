@@ -347,15 +347,42 @@ export interface ImportPreset {
   helper_script?: string
 }
 
+export interface ImportFieldDiff {
+  field: string
+  label: string
+  old: string
+  new: string
+}
+
+export interface ImportDiffItem {
+  row: number
+  sheet?: string
+  action: 'create' | 'update' | 'skip'
+  athlete_name: string
+  tax_code?: string
+  reason?: string
+  field_changes?: ImportFieldDiff[]
+  groups_to_add?: string[]
+  medical_action?: string
+  medical_pdf?: string
+  installments_to_add?: string[]
+  receipt_pdfs?: string[]
+}
+
 export interface ImportDryRun {
   athletes_create: number
   athletes_update: number
   athletes_skip: number
   groups_create: number
   medical_certs_create: number
+  medical_pdfs_attach: number
+  seasons_create: number
   orders_create: number
   transactions_create: number
+  receipt_pdfs_attach: number
   libro_soci_create: number
+  diff_items: ImportDiffItem[]
+  diff_total: number
 }
 
 export interface ImportPreview {
@@ -380,8 +407,11 @@ export interface ImportResult {
   skipped: number
   groups_created: number
   medical_certs_created: number
+  medical_pdfs_attached: number
+  seasons_created: number
   orders_created: number
   transactions_created: number
+  receipt_pdfs_attached: number
   libro_soci_created: number
   preset_id: string
   preset_name: string

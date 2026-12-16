@@ -16,16 +16,29 @@ type AdapterInfo struct {
 	HelperScript      string   `json:"helper_script,omitempty"`
 }
 
-// FeeRecord represents an optional fee order and payment/receipt linked to an athlete row.
+// FeeRecord represents an optional fee order/installment and payment/receipt linked to an athlete row.
 type FeeRecord struct {
-	Title         string `json:"title"`
-	AmountCents   int    `json:"amount_cents"`
-	PaidCents     int    `json:"paid_cents"`
-	DueDate       string `json:"due_date,omitempty"`
-	PaidAt        string `json:"paid_at,omitempty"`
-	Method        string `json:"method,omitempty"`
-	ReceiptNumber string `json:"receipt_number,omitempty"`
-	Notes         string `json:"notes,omitempty"`
+	Season           string `json:"season,omitempty"`
+	Title            string `json:"title"`
+	InstallmentLabel string `json:"installment_label,omitempty"`
+	AmountCents      int    `json:"amount_cents"`
+	PaidCents        int    `json:"paid_cents"`
+	DueDate          string `json:"due_date,omitempty"`
+	PaidAt           string `json:"paid_at,omitempty"`
+	Method           string `json:"method,omitempty"`
+	ReceiptNumber    string `json:"receipt_number,omitempty"`
+	ReceiptFile      string `json:"receipt_file,omitempty"`
+	Notes            string `json:"notes,omitempty"`
+}
+
+// AttachmentRef represents a matched PDF or image file extracted from a migration ZIP bundle.
+type AttachmentRef struct {
+	Path        string `json:"path"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	Kind        string `json:"kind"` // "medical_certificate" or "payment_receipt"
+	Label       string `json:"label,omitempty"`
+	Data        []byte `json:"-"`
 }
 
 // LibroSociRecord represents an optional member register entry linked to an athlete row.
@@ -53,14 +66,30 @@ type CanonicalRecord struct {
 	GuardianTaxCode  string           `json:"guardian_tax_code,omitempty"`
 	GuardianEmail    string           `json:"guardian_email,omitempty"`
 	GuardianPhone    string           `json:"guardian_phone,omitempty"`
-	MedicalIssuedAt  string           `json:"medical_issued_at,omitempty"`
-	MedicalExpiresAt string           `json:"medical_expires_at,omitempty"`
-	MedicalType      string           `json:"medical_type,omitempty"`
-	Groups           []string         `json:"groups,omitempty"`
-	Notes            string           `json:"notes,omitempty"`
-	Fee              *FeeRecord       `json:"fee,omitempty"`
-	LibroSoci        *LibroSociRecord `json:"libro_soci,omitempty"`
-	Warnings         []string         `json:"warnings,omitempty"`
+	MedicalIssuedAt    string           `json:"medical_issued_at,omitempty"`
+	MedicalExpiresAt   string           `json:"medical_expires_at,omitempty"`
+	MedicalType        string           `json:"medical_type,omitempty"`
+	MedicalFile        string           `json:"medical_file,omitempty"`
+	MedicalAttachment  *AttachmentRef   `json:"medical_attachment,omitempty"`
+	Groups             []string         `json:"groups,omitempty"`
+	Notes              string           `json:"notes,omitempty"`
+	Fee                *FeeRecord       `json:"fee,omitempty"`
+	Fees               []FeeRecord      `json:"fees,omitempty"`
+	ReceiptAttachments []AttachmentRef  `json:"receipt_attachments,omitempty"`
+	LibroSoci          *LibroSociRecord `json:"libro_soci,omitempty"`
+	Warnings           []string         `json:"warnings,omitempty"`
+}
+
+// AllFees returns all fee/installment records associated with this athlete,
+// preserving backwards compatibility with adapters that populate only Fee.
+func (r *CanonicalRecord) AllFees() []FeeRecord {
+	if len(r.Fees) > 0 {
+		return r.Fees
+	}
+	if r.Fee != nil {
+		return []FeeRecord{*r.Fee}
+	}
+	return nil
 }
 
 // SheetPreview summarizes a parsed worksheet or ZIP entry for the Import Wizard UI.
@@ -89,6 +118,7 @@ type ParseResult struct {
 	TotalRows        int               `json:"total_rows"`
 	SuggestedMapping map[string]string `json:"suggested_mapping"`
 	Records          []CanonicalRecord `json:"-"`
+	UnmatchedFiles   []string          `json:"unmatched_files,omitempty"`
 	Warnings         []string          `json:"warnings"`
 	Errors           []RowError        `json:"errors"`
 }

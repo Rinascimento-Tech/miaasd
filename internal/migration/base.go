@@ -17,12 +17,13 @@ type SignatureHeader struct {
 // ColumnAdapter is a reusable MigrationAdapter backed by declarative aliases, signatures,
 // multi-sheet merging, and an optional competitor-specific row hook.
 type ColumnAdapter struct {
-	AdapterInfo      AdapterInfo
-	SignatureHeaders []SignatureHeader
-	SheetNameHints   []string
-	FieldAliases     map[string][]string
-	DefaultFeeTitle  string
-	RowHook          func(rec *CanonicalRecord, get func(string) string, raw map[string]string)
+	AdapterInfo          AdapterInfo
+	SignatureHeaders     []SignatureHeader
+	SheetNameHints       []string
+	FieldAliases         map[string][]string
+	DefaultFeeTitle      string
+	MergeSameAthleteRows bool
+	RowHook              func(rec *CanonicalRecord, get func(string) string, raw map[string]string)
 }
 
 // CanonicalFieldOrder defines the standard field order for mapping suggestions.
@@ -47,9 +48,12 @@ var CanonicalFieldOrder = []string{
 	"medical_expires_at",
 	"medical_issued_at",
 	"medical_type",
+	"medical_file",
 	"group_name",
 	"notes",
+	"season_name",
 	"fee_title",
+	"installment_label",
 	"fee_amount",
 	"fee_paid",
 	"fee_status",
@@ -57,6 +61,7 @@ var CanonicalFieldOrder = []string{
 	"fee_paid_at",
 	"fee_method",
 	"receipt_number",
+	"receipt_file",
 	"member_number",
 	"member_type",
 	"admitted_at",
@@ -86,16 +91,20 @@ var BaseFieldAliases = map[string][]string{
 	"medical_expires_at":  {"scadenza visita", "scadenza certificato", "scadenza certificato medico", "certificato medico", "visita medica", "medical_expires_at", "scadenza", "data scadenza certificato", "scadenza visita medica"},
 	"medical_issued_at":   {"data visita", "data rilascio certificato", "data certificato", "rilascio certificato", "medical_issued_at"},
 	"medical_type":        {"tipo visita", "tipo certificato", "tipo certificato medico", "tipologia certificato", "medical_type", "certificato tipo"},
+	"medical_file":        {"file visita medica", "pdf visita medica", "allegato visita medica", "file certificato", "certificato pdf", "allegato certificato", "medical_file"},
 	"group_name":          {"gruppo", "gruppi", "squadra", "squadre", "corso", "corsi", "categoria", "attivita", "group", "group_name", "team"},
 	"notes":               {"note", "notes", "annotazioni", "osservazioni"},
+	"season_name":         {"stagione", "stagione sportiva", "anno sportivo", "season", "season_name"},
 	"fee_title":           {"quota", "descrizione quota", "causale", "abbonamento", "titolo quota", "fee_title", "piano", "servizio"},
-	"fee_amount":          {"importo", "importo quota", "totale quota", "quota dovuta", "prezzo", "fee_amount", "importo totale"},
-	"fee_paid":            {"importo pagato", "pagato", "versato", "incassato", "fee_paid"},
-	"fee_status":          {"stato pagamento", "stato quota", "pagamento", "saldato", "payment status", "fee_status"},
-	"fee_due_date":        {"scadenza quota", "data scadenza quota", "scadenza pagamento", "fee_due_date"},
+	"installment_label":   {"rata", "numero rata", "n rata", "n. rata", "descrizione rata", "nome rata", "installment", "installment_label"},
+	"fee_amount":          {"importo", "importo quota", "importo rata", "totale quota", "quota dovuta", "prezzo", "fee_amount", "importo totale"},
+	"fee_paid":            {"importo pagato", "pagato", "versato", "incassato", "importo incassato", "fee_paid"},
+	"fee_status":          {"stato pagamento", "stato quota", "stato rata", "pagamento", "saldato", "payment status", "fee_status"},
+	"fee_due_date":        {"scadenza quota", "scadenza rata", "data scadenza rata", "data scadenza quota", "scadenza pagamento", "fee_due_date"},
 	"fee_paid_at":         {"data pagamento", "pagato il", "data incasso", "data ricevuta", "fee_paid_at"},
 	"fee_method":          {"metodo pagamento", "modalita pagamento", "tipo pagamento", "mezzo pagamento", "fee_method"},
-	"receipt_number":      {"numero ricevuta", "n. ricevuta", "n ricevuta", "ricevuta", "rif. ricevuta", "receipt_number"},
+	"receipt_number":      {"numero ricevuta", "n. ricevuta", "n ricevuta", "ricevuta", "rif. ricevuta", "ricevuta fiscale", "receipt_number"},
+	"receipt_file":        {"file ricevuta", "pdf ricevuta", "allegato ricevuta", "ricevuta pdf", "receipt_file"},
 	"member_number":       {"numero socio", "n. socio", "n socio", "numero libro soci", "tessera socio", "progressivo socio", "member_number"},
 	"member_type":         {"tipo socio", "categoria socio", "qualifica socio", "member_type"},
 	"admitted_at":         {"data ammissione", "data iscrizione socio", "ammissione socio", "data adesione", "admitted_at"},
@@ -246,6 +255,9 @@ func (a *ColumnAdapter) Parse(sheets []tabular.Sheet, customMapping map[string]s
 	}
 
 	records, errs, warnings := a.parseSheetRows(primary, mapping, true)
+	if a.MergeSameAthleteRows && len(records) > 1 {
+		records = mergeDuplicateAthleteRows(records)
+	}
 	res.Records = records
 	res.Errors = append(res.Errors, errs...)
 	res.Warnings = append(res.Warnings, warnings...)
@@ -410,6 +422,7 @@ func (a *ColumnAdapter) parseSheetRows(sh tabular.Sheet, mapping map[string]stri
 			MedicalIssuedAt:  tabular.NormalizeDate(get("medical_issued_at")),
 			MedicalExpiresAt: tabular.NormalizeDate(get("medical_expires_at")),
 			MedicalType:      normalizeMedicalType(get("medical_type")),
+			MedicalFile:      get("medical_file"),
 			Groups:           splitGroups(get("group_name")),
 			Notes:            get("notes"),
 		}
@@ -422,11 +435,14 @@ func (a *ColumnAdapter) parseSheetRows(sh tabular.Sheet, mapping map[string]stri
 		}
 
 		// Fee / Payment / Receipt extraction
+		feeSeason := get("season_name")
 		feeAmount := tabular.ParseEuroCents(get("fee_amount"))
 		feePaid := tabular.ParseEuroCents(get("fee_paid"))
 		feeStatus := strings.ToLower(get("fee_status"))
 		feeTitle := get("fee_title")
+		installmentLabel := strings.TrimSpace(get("installment_label"))
 		receiptNo := get("receipt_number")
+		receiptFile := get("receipt_file")
 		feePaidAt := tabular.NormalizeDate(get("fee_paid_at"))
 		feeDueDate := tabular.NormalizeDate(get("fee_due_date"))
 		feeMethod := normalizePaymentMethod(get("fee_method"))
@@ -445,15 +461,30 @@ func (a *ColumnAdapter) parseSheetRows(sh tabular.Sheet, mapping map[string]stri
 					feeTitle = "Quota importata"
 				}
 			}
-			rec.Fee = &FeeRecord{
-				Title:         feeTitle,
-				AmountCents:   feeAmount,
-				PaidCents:     feePaid,
-				DueDate:       feeDueDate,
-				PaidAt:        feePaidAt,
-				Method:        feeMethod,
-				ReceiptNumber: receiptNo,
+			if installmentLabel != "" {
+				label := installmentLabel
+				if _, err := strconv.Atoi(label); err == nil {
+					label = "Rata " + label
+				}
+				if !strings.Contains(strings.ToLower(feeTitle), strings.ToLower(label)) {
+					feeTitle = feeTitle + " — " + label
+				}
+				installmentLabel = label
 			}
+			feeRec := FeeRecord{
+				Season:           feeSeason,
+				Title:            feeTitle,
+				InstallmentLabel: installmentLabel,
+				AmountCents:      feeAmount,
+				PaidCents:        feePaid,
+				DueDate:          feeDueDate,
+				PaidAt:           feePaidAt,
+				Method:           feeMethod,
+				ReceiptNumber:    receiptNo,
+				ReceiptFile:      receiptFile,
+			}
+			rec.Fees = []FeeRecord{feeRec}
+			rec.Fee = &rec.Fees[0]
 		}
 
 		// Libro Soci extraction
@@ -476,6 +507,7 @@ func (a *ColumnAdapter) parseSheetRows(sh tabular.Sheet, mapping map[string]stri
 		if a.RowHook != nil {
 			a.RowHook(&rec, get, rawMap)
 		}
+		syncPrimaryFee(&rec)
 
 		if requireName && (rec.FirstName == "" || rec.LastName == "") {
 			errs = append(errs, RowError{
@@ -525,13 +557,16 @@ func mergeRecord(dst, src *CanonicalRecord) {
 		dst.MedicalIssuedAt = src.MedicalIssuedAt
 		dst.MedicalType = src.MedicalType
 	}
+	if dst.MedicalFile == "" && src.MedicalFile != "" {
+		dst.MedicalFile = src.MedicalFile
+	}
 	for _, g := range src.Groups {
 		if !containsFold(dst.Groups, g) {
 			dst.Groups = append(dst.Groups, g)
 		}
 	}
-	if dst.Fee == nil && src.Fee != nil {
-		dst.Fee = src.Fee
+	for _, f := range src.AllFees() {
+		appendUniqueFee(dst, f)
 	}
 	if dst.LibroSoci == nil && src.LibroSoci != nil {
 		dst.LibroSoci = src.LibroSoci
@@ -543,6 +578,243 @@ func mergeRecord(dst, src *CanonicalRecord) {
 			dst.Notes = dst.Notes + " | " + src.Notes
 		}
 	}
+}
+
+func syncPrimaryFee(rec *CanonicalRecord) {
+	if len(rec.Fees) == 0 && rec.Fee != nil {
+		rec.Fees = []FeeRecord{*rec.Fee}
+	}
+	if len(rec.Fees) > 0 {
+		f := rec.Fees[0]
+		rec.Fee = &f
+	}
+}
+
+func feeDedupKey(f FeeRecord) string {
+	return strings.ToLower(strings.TrimSpace(f.Season)) + "|" +
+		strings.ToLower(strings.TrimSpace(f.Title)) + "|" +
+		strconv.Itoa(f.AmountCents) + "|" +
+		strings.TrimSpace(f.DueDate) + "|" +
+		strconv.Itoa(f.PaidCents) + "|" +
+		strings.TrimSpace(f.PaidAt) + "|" +
+		strings.ToLower(strings.TrimSpace(f.ReceiptNumber))
+}
+
+func appendUniqueFee(dst *CanonicalRecord, f FeeRecord) {
+	if len(dst.Fees) == 0 && dst.Fee != nil {
+		dst.Fees = []FeeRecord{*dst.Fee}
+	}
+	key := feeDedupKey(f)
+	for _, existing := range dst.Fees {
+		if feeDedupKey(existing) == key {
+			return
+		}
+	}
+	dst.Fees = append(dst.Fees, f)
+	syncPrimaryFee(dst)
+}
+
+func mergeDuplicateAthleteRows(records []CanonicalRecord) []CanonicalRecord {
+	out := make([]CanonicalRecord, 0, len(records))
+	byCF := map[string]int{}
+	byName := map[string]int{}
+	for _, rec := range records {
+		targetIdx := -1
+		if rec.TaxCode != "" {
+			if idx, ok := byCF[rec.TaxCode]; ok {
+				targetIdx = idx
+			}
+		} else if len(rec.AllFees()) > 0 || rec.MedicalExpiresAt != "" {
+			nk := normalizeHeader(rec.FirstName + " " + rec.LastName)
+			if nk != "" {
+				if idx, ok := byName[nk]; ok {
+					targetIdx = idx
+				}
+			}
+		}
+		if targetIdx >= 0 {
+			mergeRecord(&out[targetIdx], &rec)
+			continue
+		}
+		idx := len(out)
+		out = append(out, rec)
+		if rec.TaxCode != "" {
+			byCF[rec.TaxCode] = idx
+		}
+		if nk := normalizeHeader(rec.FirstName + " " + rec.LastName); nk != "" {
+			if _, exists := byName[nk]; !exists {
+				byName[nk] = idx
+			}
+		}
+	}
+	return out
+}
+
+// AttachBundleFiles matches PDF and image files extracted from a ZIP bundle
+// to canonical athlete records (medical certificates and payment receipts).
+func AttachBundleFiles(res *ParseResult, files []tabular.BundleAttachment) {
+	if res == nil || len(files) == 0 {
+		return
+	}
+	attachedMedical := 0
+	attachedReceipts := 0
+
+	for _, f := range files {
+		normPath := strings.ToLower(strings.TrimSpace(f.Path))
+		normBase := strings.ToLower(strings.TrimSpace(f.Filename))
+		normSearch := normalizeHeader(strings.TrimSuffix(f.Filename, extOf(f.Filename)))
+		normPathSearch := normalizeHeader(f.Path)
+
+		matched := false
+
+		// 1. Explicit medical_file column match
+		for i := range res.Records {
+			mf := strings.ToLower(strings.TrimSpace(res.Records[i].MedicalFile))
+			if mf != "" && (mf == normBase || mf == normPath || strings.HasSuffix(normPath, "/"+mf)) {
+				res.Records[i].MedicalAttachment = &AttachmentRef{
+					Path:        f.Path,
+					Filename:    f.Filename,
+					ContentType: f.ContentType,
+					Kind:        "medical_certificate",
+					Label:       "Certificato medico",
+					Data:        f.Data,
+				}
+				attachedMedical++
+				matched = true
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+
+		// 2. Explicit receipt_file column match
+		for i := range res.Records {
+			for _, fee := range res.Records[i].AllFees() {
+				rf := strings.ToLower(strings.TrimSpace(fee.ReceiptFile))
+				if rf != "" && (rf == normBase || rf == normPath || strings.HasSuffix(normPath, "/"+rf)) {
+					label := "Ricevuta"
+					if fee.ReceiptNumber != "" {
+						label = "Ricevuta " + fee.ReceiptNumber
+					}
+					res.Records[i].ReceiptAttachments = append(res.Records[i].ReceiptAttachments, AttachmentRef{
+						Path:        f.Path,
+						Filename:    f.Filename,
+						ContentType: f.ContentType,
+						Kind:        "payment_receipt",
+						Label:       label,
+						Data:        f.Data,
+					})
+					attachedReceipts++
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+
+		// 3. Receipt number match in filename
+		for i := range res.Records {
+			for _, fee := range res.Records[i].AllFees() {
+				rn := normalizeHeader(fee.ReceiptNumber)
+				if len(rn) >= 3 && strings.Contains(normSearch, rn) {
+					res.Records[i].ReceiptAttachments = append(res.Records[i].ReceiptAttachments, AttachmentRef{
+						Path:        f.Path,
+						Filename:    f.Filename,
+						ContentType: f.ContentType,
+						Kind:        "payment_receipt",
+						Label:       "Ricevuta " + fee.ReceiptNumber,
+						Data:        f.Data,
+					})
+					attachedReceipts++
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+
+		isReceiptHint := strings.Contains(normPathSearch, "ricevut") ||
+			strings.Contains(normPathSearch, "receipt") ||
+			strings.Contains(normPathSearch, "pagament") ||
+			strings.Contains(normPathSearch, "quietanz")
+
+		// 4. Codice Fiscale match in filename/path
+		targetIdx := -1
+		for i := range res.Records {
+			cf := strings.ToLower(strings.TrimSpace(res.Records[i].TaxCode))
+			if len(cf) >= 11 && strings.Contains(strings.ToLower(f.Path), cf) {
+				targetIdx = i
+				break
+			}
+		}
+
+		// 5. Unique athlete full-name match in filename
+		if targetIdx == -1 {
+			candidates := []int{}
+			for i := range res.Records {
+				fn := normalizeHeader(res.Records[i].FirstName)
+				ln := normalizeHeader(res.Records[i].LastName)
+				if len(fn) >= 2 && len(ln) >= 2 && strings.Contains(normSearch, fn) && strings.Contains(normSearch, ln) {
+					candidates = append(candidates, i)
+				}
+			}
+			if len(candidates) == 1 {
+				targetIdx = candidates[0]
+			}
+		}
+
+		if targetIdx >= 0 {
+			if isReceiptHint {
+				res.Records[targetIdx].ReceiptAttachments = append(res.Records[targetIdx].ReceiptAttachments, AttachmentRef{
+					Path:        f.Path,
+					Filename:    f.Filename,
+					ContentType: f.ContentType,
+					Kind:        "payment_receipt",
+					Label:       "Ricevuta " + strings.TrimSuffix(f.Filename, extOf(f.Filename)),
+					Data:        f.Data,
+				})
+				attachedReceipts++
+			} else if res.Records[targetIdx].MedicalAttachment == nil {
+				res.Records[targetIdx].MedicalAttachment = &AttachmentRef{
+					Path:        f.Path,
+					Filename:    f.Filename,
+					ContentType: f.ContentType,
+					Kind:        "medical_certificate",
+					Label:       "Certificato medico",
+					Data:        f.Data,
+				}
+				attachedMedical++
+			}
+			continue
+		}
+
+		res.UnmatchedFiles = append(res.UnmatchedFiles, f.Path)
+	}
+
+	if attachedMedical > 0 || attachedReceipts > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("Allegati ZIP collegati: %d certificati medici, %d ricevute PDF", attachedMedical, attachedReceipts))
+	}
+	if len(res.UnmatchedFiles) > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%d file PDF/immagini nello ZIP non abbinati automaticamente (%s)", len(res.UnmatchedFiles), strings.Join(res.UnmatchedFiles, ", ")))
+	}
+}
+
+func extOf(name string) string {
+	if idx := strings.LastIndex(name, "."); idx >= 0 {
+		return name[idx:]
+	}
+	return ""
 }
 
 func containsFold(slice []string, item string) bool {

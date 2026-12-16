@@ -107,3 +107,38 @@ func TestCSVSemicolonAndBOM(t *testing.T) {
 		t.Fatalf("unexpected csv: h=%v r=%v", h, r)
 	}
 }
+
+func TestExtractZIPAttachments(t *testing.T) {
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	add := func(name string, content []byte) {
+		f, _ := zw.Create(name)
+		_, _ = f.Write(content)
+	}
+	add("tesserati.csv", []byte("Nome;Cognome\nGiulia;Bianchi\n"))
+	add("visite_mediche/BNCGLI12C55F205X.pdf", pdfBytes)
+	add("ricevute/RIC-2026-001.pdf", pdfBytes)
+	add("__MACOSX/._BNCGLI12C55F205X.pdf", pdfBytes)
+	add("fake.pdf", []byte("not a real pdf"))
+	_ = zw.Close()
+
+	atts, err := ExtractZIPAttachments("golee_bundle.zip", zipBuf.Bytes())
+	if err != nil {
+		t.Fatalf("ExtractZIPAttachments: %v", err)
+	}
+	if len(atts) != 2 {
+		t.Fatalf("expected 2 valid attachments, got %d: %+v", len(atts), atts)
+	}
+	if atts[0].ContentType != "application/pdf" || atts[1].ContentType != "application/pdf" {
+		t.Fatalf("unexpected content types: %+v", atts)
+	}
+
+	// Non-ZIP / XLSX should return nil
+	var xlsxBuf bytes.Buffer
+	_ = WriteXLSX(&xlsxBuf, "Atleti", []string{"Nome"}, [][]string{{"Giulia"}})
+	xlsxAtts, err := ExtractZIPAttachments("export.xlsx", xlsxBuf.Bytes())
+	if err != nil || len(xlsxAtts) != 0 {
+		t.Fatalf("expected 0 attachments for xlsx, got %d err=%v", len(xlsxAtts), err)
+	}
+}

@@ -118,6 +118,9 @@ func (r *Registry) Parse(filename string, data []byte, presetID string, customMa
 	if err != nil {
 		return nil, err
 	}
+	if attachments, err := tabular.ExtractZIPAttachments(filename, data); err == nil && len(attachments) > 0 {
+		AttachBundleFiles(res, attachments)
+	}
 	res.AutoDetected = autoDetected
 	res.Confidence = confidence
 	return res, nil

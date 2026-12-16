@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"archive/zip"
 	"bytes"
 	"os"
 	"path/filepath"
@@ -271,5 +272,104 @@ func TestMultiSheetXLSXMergeAndGenericFallback(t *testing.T) {
 	}
 	if rec.Fee == nil || rec.Fee.AmountCents != 30000 || rec.Fee.PaidCents != 30000 || rec.Fee.ReceiptNumber != "REC-01" {
 		t.Errorf("merged fee = %+v", rec.Fee)
+	}
+}
+
+func TestGoleeHistoricalInstallmentsReceiptsAndPDFBundle(t *testing.T) {
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	add := func(name string, content []byte) {
+		f, _ := zw.Create(name)
+		_, _ = f.Write(content)
+	}
+
+	add("tesserati.csv", []byte(strings.Join([]string{
+		"ID Tesserato;Cognome;Nome;Codice Fiscale;Email;Tipologia visita medica;Scadenza visita medica;File visita medica;Squadre assegnate",
+		"GOL-1;Bianchi;Giulia;BNCGLI12C55F205X;giulia@example.test;Agonistico;15/10/2026;;Under 15 Femminile",
+		"GOL-2;Verdi;Luca;VRDLCU10A01F205Z;luca@example.test;Non agonistico;30/11/2026;verdi_cert.pdf;Under 17 Maschile",
+	}, "\n")))
+
+	add("rate_storiche.csv", []byte(strings.Join([]string{
+		"Codice Fiscale;Stagione sportiva;Quota stagionale;Descrizione rata;Importo rata;Importo pagato rata;Stato rata;Scadenza rata;Data pagamento;Modalita versamento;Numero ricevuta",
+		"BNCGLI12C55F205X;2025/26;Quota Stagione 2025/26;Rata 1;150,00;150,00;Pagato;15/09/2025;10/09/2025;Bonifico;RIC-2025-001",
+		"BNCGLI12C55F205X;2025/26;Quota Stagione 2025/26;Rata 2;150,00;150,00;Pagato;15/01/2026;12/01/2026;POS;RIC-2026-002",
+		"BNCGLI12C55F205X;2026/27;Quota Stagione 2026/27;Rata 1;180,00;0,00;Da pagare;15/09/2026;;;",
+		"VRDLCU10A01F205Z;2026/27;Quota Stagione 2026/27;Rata 1;200,00;200,00;Pagato;15/09/2026;14/09/2026;Bonifico;RIC-2026-003",
+	}, "\n")))
+
+	add("visite_mediche/BNCGLI12C55F205X.pdf", pdfBytes)
+	add("certificati/verdi_cert.pdf", pdfBytes)
+	add("ricevute/RIC-2025-001.pdf", pdfBytes)
+	add("ricevute/sconosciuto.pdf", pdfBytes)
+	_ = zw.Close()
+
+	res, err := DefaultRegistry.Parse("golee_export.zip", zipBuf.Bytes(), "auto", nil)
+	if err != nil {
+		t.Fatalf("Parse zip: %v", err)
+	}
+	if res.AdapterID != "golee" || !res.AutoDetected {
+		t.Fatalf("expected golee auto-detect, got %q auto=%v", res.AdapterID, res.AutoDetected)
+	}
+	if len(res.Records) != 2 {
+		t.Fatalf("expected 2 athletes, got %d", len(res.Records))
+	}
+
+	giulia := res.Records[0]
+	if len(giulia.AllFees()) != 3 {
+		t.Fatalf("expected 3 historical installments for Giulia, got %d: %+v", len(giulia.AllFees()), giulia.AllFees())
+	}
+	if giulia.Fees[0].Season != "2025/26" || giulia.Fees[0].ReceiptNumber != "RIC-2025-001" || giulia.Fees[0].PaidCents != 15000 {
+		t.Errorf("giulia fee[0] = %+v", giulia.Fees[0])
+	}
+	if giulia.Fees[2].Season != "2026/27" || giulia.Fees[2].PaidCents != 0 || giulia.Fees[2].DueDate != "2026-09-15" {
+		t.Errorf("giulia fee[2] = %+v", giulia.Fees[2])
+	}
+	if giulia.MedicalAttachment == nil || giulia.MedicalAttachment.Filename != "BNCGLI12C55F205X.pdf" {
+		t.Errorf("giulia medical attachment = %+v", giulia.MedicalAttachment)
+	}
+	if len(giulia.ReceiptAttachments) != 1 || giulia.ReceiptAttachments[0].Filename != "RIC-2025-001.pdf" {
+		t.Errorf("giulia receipt attachments = %+v", giulia.ReceiptAttachments)
+	}
+
+	luca := res.Records[1]
+	if luca.MedicalAttachment == nil || luca.MedicalAttachment.Filename != "verdi_cert.pdf" {
+		t.Errorf("luca medical attachment = %+v", luca.MedicalAttachment)
+	}
+	if len(res.UnmatchedFiles) != 1 || res.UnmatchedFiles[0] != "ricevute/sconosciuto.pdf" {
+		t.Errorf("unmatched files = %v", res.UnmatchedFiles)
+	}
+}
+
+func TestGoleeInlineInstallmentsAndSameSheetMultiRowMerge(t *testing.T) {
+	// 1. Wide-format inline Rata 1 / Rata 2 columns
+	wideCSV := strings.Join([]string{
+		"ID Tesserato;Cognome;Nome;Codice Fiscale;Stagione sportiva;Quota stagionale;Rata 1 Importo;Rata 1 Scadenza;Rata 1 Stato;Rata 1 Ricevuta;Rata 2 Importo;Rata 2 Scadenza;Rata 2 Stato",
+		"GOL-10;Rossi;Matteo;RSSMTT11A01F205K;2025/26;Quota Basket;150,00;15/09/2025;Pagato;RIC-10-1;150,00;15/01/2026;Da pagare",
+	}, "\n")
+	res, err := DefaultRegistry.Parse("golee_wide.csv", []byte(wideCSV), "golee", nil)
+	if err != nil {
+		t.Fatalf("Parse wide: %v", err)
+	}
+	if len(res.Records) != 1 || len(res.Records[0].AllFees()) != 2 {
+		t.Fatalf("expected 1 athlete with 2 inline installments, got %+v", res.Records)
+	}
+	f0, f1 := res.Records[0].Fees[0], res.Records[0].Fees[1]
+	if f0.PaidCents != 15000 || f0.ReceiptNumber != "RIC-10-1" || f1.PaidCents != 0 || f1.DueDate != "2026-01-15" {
+		t.Errorf("unexpected inline fees: f0=%+v f1=%+v", f0, f1)
+	}
+
+	// 2. Single-sheet multi-row installments for same CF
+	multiRowCSV := strings.Join([]string{
+		"ID Tesserato;Cognome;Nome;Codice Fiscale;Quota stagionale;Descrizione rata;Importo rata;Importo pagato rata;Numero ricevuta",
+		"GOL-10;Rossi;Matteo;RSSMTT11A01F205K;Quota Basket;Rata 1;150,00;150,00;RIC-10-1",
+		"GOL-10;Rossi;Matteo;RSSMTT11A01F205K;Quota Basket;Rata 2;150,00;100,00;RIC-10-2",
+	}, "\n")
+	res2, err := DefaultRegistry.Parse("golee_rows.csv", []byte(multiRowCSV), "golee", nil)
+	if err != nil {
+		t.Fatalf("Parse multi-row: %v", err)
+	}
+	if len(res2.Records) != 1 || len(res2.Records[0].AllFees()) != 2 {
+		t.Fatalf("expected 1 merged athlete with 2 installments, got %d records: %+v", len(res2.Records), res2.Records)
 	}
 }
