@@ -122,6 +122,7 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 		"owner_email":    "info@nuova.it",
 		"accept_tos":     true,
 		"accept_privacy": true,
+		"accept_dpa":     true,
 		"challenge":      pow,
 	})
 	signupReq := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(signupPayload))
@@ -358,6 +359,7 @@ func TestCloudSignupAntiBot(t *testing.T) {
 			"owner_email":    fmt.Sprintf("club%d@example.com", i),
 			"accept_tos":     true,
 			"accept_privacy": true,
+			"accept_dpa":     true,
 			"challenge":      p,
 		})
 		r := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(body))
@@ -380,13 +382,16 @@ func TestCloudApprovalGateAndAdminUI(t *testing.T) {
 	}
 	tm.PowDifficulty = 8
 
-	// 1. Legal consent checkboxes required
+	// 1. Legal consent checkboxes required (including DPA)
 	pow := solveTestPoW(t, tm)
 	noConsent, _ := json.Marshal(map[string]any{
-		"club_name":   "ASD NoConsent",
-		"slug":        "no-consent",
-		"owner_email": "nc@example.com",
-		"challenge":   pow,
+		"club_name":      "ASD NoConsent",
+		"slug":           "no-consent",
+		"owner_email":    "nc@example.com",
+		"accept_tos":     true,
+		"accept_privacy": true,
+		"accept_dpa":     false,
+		"challenge":      pow,
 	})
 	w := httptest.NewRecorder()
 	tm.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(noConsent)))
@@ -404,6 +409,7 @@ func TestCloudApprovalGateAndAdminUI(t *testing.T) {
 		"notes":          "80 atleti",
 		"accept_tos":     true,
 		"accept_privacy": true,
+		"accept_dpa":     true,
 		"challenge":      pow2,
 	})
 	w = httptest.NewRecorder()
@@ -422,6 +428,7 @@ func TestCloudApprovalGateAndAdminUI(t *testing.T) {
 		"owner_email":    "altro@example.com",
 		"accept_tos":     true,
 		"accept_privacy": true,
+		"accept_dpa":     true,
 		"challenge":      pow3,
 	})
 	w = httptest.NewRecorder()
@@ -532,8 +539,8 @@ func TestCloudApprovalGateAndAdminUI(t *testing.T) {
 		t.Fatalf("expected 409 deleting approved tenant, got %d", delAppRec.Code)
 	}
 
-	// 8. Root domain serves /register, /admin, /legal/tos, /legal/privacy
-	for _, path := range []string{"/register", "/admin", "/legal/tos", "/legal/privacy"} {
+	// 8. Root domain serves /register, /admin, /legal/tos, /legal/privacy, /legal/dpa
+	for _, path := range []string{"/register", "/admin", "/legal/tos", "/legal/privacy", "/legal/dpa"} {
 		pr := httptest.NewRequest(http.MethodGet, "http://miaasd.org"+path, nil)
 		pr.Host = "miaasd.org"
 		pw := httptest.NewRecorder()
@@ -543,6 +550,11 @@ func TestCloudApprovalGateAndAdminUI(t *testing.T) {
 		}
 		if bytes.Contains(pw.Body.Bytes(), []byte("{{BASE_DOMAIN}}")) {
 			t.Fatalf("GET %s contains unreplaced placeholder", path)
+		}
+		if path == "/legal/privacy" || path == "/legal/tos" || path == "/legal/dpa" {
+			if !bytes.Contains(pw.Body.Bytes(), []byte("07489860481")) || !bytes.Contains(pw.Body.Bytes(), []byte("Firenze")) {
+				t.Fatalf("GET %s missing controller VAT or Florence reference", path)
+			}
 		}
 	}
 }

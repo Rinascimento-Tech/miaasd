@@ -765,9 +765,11 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = io.WriteString(w, strings.ReplaceAll(saasAdminHTML, "{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain)))
 		case "/legal/tos":
-			_, _ = io.WriteString(w, renderLegalPage("Termini di Servizio", tm.BaseDomain, legalTosBodyHTML))
+			_, _ = io.WriteString(w, renderLegalPage("Termini di Servizio", tm.BaseDomain, "tos", legalTosBodyHTML))
 		case "/legal/privacy":
-			_, _ = io.WriteString(w, renderLegalPage("Informativa Privacy", tm.BaseDomain, legalPrivacyBodyHTML))
+			_, _ = io.WriteString(w, renderLegalPage("Informativa Privacy", tm.BaseDomain, "privacy", legalPrivacyBodyHTML))
+		case "/legal/dpa":
+			_, _ = io.WriteString(w, renderLegalPage("Accordo sul Trattamento Dati (DPA)", tm.BaseDomain, "dpa", legalDpaBodyHTML))
 		default:
 			_, _ = io.WriteString(w, strings.ReplaceAll(saasLandingHTML, "{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain)))
 		}
@@ -833,6 +835,7 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			Notes         string        `json:"notes"`
 			AcceptTos     bool          `json:"accept_tos"`
 			AcceptPrivacy bool          `json:"accept_privacy"`
+			AcceptDPA     bool          `json:"accept_dpa"`
 			Website       string        `json:"website"`
 			Challenge     powSubmission `json:"challenge"`
 		}
@@ -853,8 +856,8 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			http.Error(w, `{"error":"Troppe richieste oggi, riprova domani"}`, http.StatusTooManyRequests)
 			return
 		}
-		if !req.AcceptTos || !req.AcceptPrivacy {
-			http.Error(w, `{"error":"Devi accettare i Termini di Servizio e l'Informativa Privacy"}`, http.StatusBadRequest)
+		if !req.AcceptTos || !req.AcceptPrivacy || !req.AcceptDPA {
+			http.Error(w, `{"error":"Devi accettare i Termini di Servizio, l'Informativa Privacy e il DPA (trattamento dati)"}`, http.StatusBadRequest)
 			return
 		}
 		clubName := strings.TrimSpace(req.ClubName)

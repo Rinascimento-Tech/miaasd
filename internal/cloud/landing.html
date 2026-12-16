@@ -502,6 +502,10 @@
                   <input type="checkbox" id="accept-privacy" required>
                   <span>Accetto l'<a href="/legal/privacy" target="_blank" rel="noopener">Informativa Privacy</a></span>
                 </label>
+                <label class="legal-row">
+                  <input type="checkbox" id="accept-dpa" required>
+                  <span>Accetto il <a href="/legal/dpa" target="_blank" rel="noopener">DPA (trattamento dati ex art. 28 GDPR)</a></span>
+                </label>
               </div>
 
               <div aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none">
@@ -552,9 +556,12 @@
         <strong>MiaASD</strong> — Un progetto open source di <a href="https://rinascimento-tech.it" target="_blank" rel="noopener"><strong>Rinascimento Tech</strong></a> (<em>Tecnologia a misura d'uomo</em>) · Licenza GNU AGPL-3.0
       </div>
       <div class="footer-links">
+        <a href="/legal/privacy">Privacy</a>
+        <a href="/legal/tos">Termini</a>
+        <a href="/legal/dpa">DPA</a>
         <a href="https://github.com/Rinascimento-Tech/miaasd" target="_blank" rel="noopener">GitHub</a>
         <a href="https://rinascimento-tech.it" target="_blank" rel="noopener">Rinascimento Tech</a>
-        <a href="mailto:info@rinascimento-tech.it">info@rinascimento-tech.it</a>
+        <a href="mailto:lorenzo.farnararo@gmail.com">lorenzo.farnararo@gmail.com</a>
       </div>
     </div>
   </footer>
@@ -569,6 +576,7 @@
       const emailInput = document.getElementById("email");
       const tosInput = document.getElementById("accept-tos");
       const privacyInput = document.getElementById("accept-privacy");
+      const dpaInput = document.getElementById("accept-dpa");
       const websiteInput = document.getElementById("website");
       const preview = document.getElementById("slug-preview");
       const btn = document.getElementById("submit-btn");
@@ -662,6 +670,7 @@
               owner_email: emailInput.value.trim(),
               accept_tos: tosInput ? tosInput.checked : false,
               accept_privacy: privacyInput ? privacyInput.checked : false,
+              accept_dpa: dpaInput ? dpaInput.checked : false,
               website: websiteInput ? websiteInput.value : "",
               challenge: solved
             })

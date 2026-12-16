@@ -229,6 +229,10 @@
           <input type="checkbox" id="accept-privacy" required>
           <span>Accetto l'<a href="/legal/privacy" target="_blank" rel="noopener">Informativa Privacy</a></span>
         </label>
+        <label class="check-row">
+          <input type="checkbox" id="accept-dpa" required>
+          <span>Accetto il <a href="/legal/dpa" target="_blank" rel="noopener">DPA (trattamento dati ex art. 28 GDPR)</a></span>
+        </label>
       </fieldset>
 
       <div aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none">
@@ -258,6 +262,7 @@
       const notesInput = document.getElementById("notes");
       const tosInput = document.getElementById("accept-tos");
       const privacyInput = document.getElementById("accept-privacy");
+      const dpaInput = document.getElementById("accept-dpa");
       const websiteInput = document.getElementById("website");
       const preview = document.getElementById("slug-preview");
       const btn = document.getElementById("submit-btn");
@@ -352,6 +357,7 @@
               notes: notesInput.value.trim(),
               accept_tos: tosInput.checked,
               accept_privacy: privacyInput.checked,
+              accept_dpa: dpaInput.checked,
               website: websiteInput ? websiteInput.value : "",
               challenge: solved
             })
