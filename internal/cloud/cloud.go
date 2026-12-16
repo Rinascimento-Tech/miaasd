@@ -827,6 +827,10 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if slug == "" {
+		if r.URL.Path == "/guida" || strings.HasPrefix(r.URL.Path, "/guida/") || r.URL.Path == "/llms.txt" || r.URL.Path == "/llms-full.txt" {
+			tm.handleDocs(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		switch r.URL.Path {
 		case "/register":

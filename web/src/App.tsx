@@ -16,6 +16,9 @@ import {
   Search,
   ChevronRight,
   X,
+  BookOpen,
+  Sparkles,
+  ExternalLink,
 } from 'lucide-react'
 import { apiFetch, formatEuro, type Athlete, type CloudSubscription, type MeResponse } from './lib/api'
 import { AcceptInvitePage, LoginPage, SetupPage } from './pages/AuthPages'
@@ -52,6 +55,12 @@ const sectionLabels: Record<NavSection, string> = {
   members: 'I TUOI TESSERATI',
   accounting: 'CONTABILITÀ',
 }
+
+const DOCS_URL = 'https://miaasd.org/guida'
+const LLMS_FULL_URL = 'https://miaasd.org/llms-full.txt'
+const AI_HELP_PROMPT = `Leggi la documentazione completa di MiaASD da ${LLMS_FULL_URL} e aiutami passo passo con questa domanda: `
+const CHATGPT_HELP_URL = `https://chatgpt.com/?q=${encodeURIComponent(AI_HELP_PROMPT)}`
+const CLAUDE_HELP_URL = `https://claude.ai/new?q=${encodeURIComponent(AI_HELP_PROMPT)}`
 
 function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean)
@@ -348,6 +357,46 @@ function AuthenticatedApp() {
           })}
         </nav>
 
+        {/* Help & AI quick links */}
+        <div className="px-2.5 py-2.5 border-t border-slate-200/70 space-y-1.5">
+          <a
+            href={DOCS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 transition"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <BookOpen className="w-4 h-4 shrink-0 text-emerald-600" />
+              <span className="truncate">Guida MiaASD</span>
+            </span>
+            <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          </a>
+          <div className="px-2.5 pt-0.5">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+              <Sparkles className="w-3 h-3 text-emerald-600" />
+              <span>Chiedi aiuto all'AI</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <a
+                href={CHATGPT_HELP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-white border border-slate-200 text-slate-700 hover:border-emerald-300 hover:text-emerald-800 transition"
+              >
+                ChatGPT
+              </a>
+              <a
+                href={CLAUDE_HELP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-white border border-slate-200 text-slate-700 hover:border-emerald-300 hover:text-emerald-800 transition"
+              >
+                Claude
+              </a>
+            </div>
+          </div>
+        </div>
+
         {/* User footer */}
         <div className="p-3 border-t border-slate-200/70 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -611,6 +660,51 @@ function AuthenticatedApp() {
                   ))}
                 </div>
               )}
+
+              <div>
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Aiuto e documentazione
+                </div>
+                <a
+                  href={DOCS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setCmdOpen(false)}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-sm text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 transition"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <BookOpen className="w-4 h-4 text-emerald-600" />
+                    <span>Apri Guida MiaASD</span>
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                </a>
+                <a
+                  href={CHATGPT_HELP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setCmdOpen(false)}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-sm text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 transition"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Sparkles className="w-4 h-4 text-emerald-600" />
+                    <span>Chiedi aiuto a ChatGPT</span>
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                </a>
+                <a
+                  href={CLAUDE_HELP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setCmdOpen(false)}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-sm text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 transition"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Sparkles className="w-4 h-4 text-emerald-600" />
+                    <span>Chiedi aiuto a Claude</span>
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                </a>
+              </div>
             </div>
           </div>
         </div>
