@@ -419,16 +419,52 @@ export interface ImportResult {
   errors: { row: number; sheet?: string; message: string }[]
 }
 
+export interface CloudPricing {
+  currency: string
+  monthly_cents: number
+  yearly_cents: number
+  yearly_monthly_cents: number
+  yearly_savings_percent: number
+  trial_days: number
+  monthly_enabled: boolean
+  yearly_enabled: boolean
+  stripe_enabled: boolean
+}
+
 export interface CloudSubscription {
   mode: 'cloud'
   slug: string
   plan: string
   status: 'trial' | 'active' | 'expired' | 'suspended'
+  billing_status?: string
+  cancel_at_period_end?: boolean
   days_remaining: number
   trial_expires_at: string
   paid_until: string
   stripe_enabled: boolean
   has_customer: boolean
+  pricing?: CloudPricing
+}
+
+export interface OnboardingStep {
+  id: string
+  title: string
+  description: string
+  completed: boolean
+  target_tab: string
+  target_subtab?: string
+  action_label: string
+  metric?: string
+}
+
+export interface OnboardingStatus {
+  dismissed: boolean
+  completed_count: number
+  total_count: number
+  progress_percent: number
+  all_completed: boolean
+  completed_at?: string
+  steps: OnboardingStep[]
 }
 
 export class ApiError extends Error {

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play, Globe, CreditCard, Copy, Check, MessageCircle, Send } from 'lucide-react'
-import { apiFetch, calculateStripeFee, formatEuro, uploadAttachment, type Club, type Season, type StripePaymentSettings } from '../lib/api'
+import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play, Globe, CreditCard, Copy, Check, MessageCircle, Send, ExternalLink, ShieldCheck } from 'lucide-react'
+import { apiFetch, calculateStripeFee, formatDateIT, formatEuro, uploadAttachment, type CloudSubscription, type Club, type Season, type StripePaymentSettings } from '../lib/api'
 
 interface BridgeSettings {
   enabled: boolean
@@ -46,10 +46,24 @@ interface NotifySettings {
   whatsapp_enrollment_body: string
 }
 
-type ClubTab = 'fiscal' | 'brand' | 'seasons' | 'notifications' | 'payments' | 'bridge'
+export type ClubTab = 'fiscal' | 'brand' | 'seasons' | 'notifications' | 'payments' | 'bridge' | 'billing'
 
-export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => void }) {
-  const [clubTab, setClubTab] = useState<ClubTab>('fiscal')
+export function ClubSettingsPage({
+  onSeasonChanged,
+  initialTab,
+  cloudSub,
+  billingBusy = false,
+  onStartStripeCheckout,
+  onOpenStripePortal,
+}: {
+  onSeasonChanged: () => void
+  initialTab?: ClubTab
+  cloudSub?: CloudSubscription | null
+  billingBusy?: boolean
+  onStartStripeCheckout?: (plan: 'monthly' | 'yearly') => void
+  onOpenStripePortal?: () => void
+}) {
+  const [clubTab, setClubTab] = useState<ClubTab>(initialTab || 'fiscal')
   const [club, setClub] = useState<Club | null>(null)
   const [seasons, setSeasons] = useState<Season[]>([])
   const [newSeason, setNewSeason] = useState('')
@@ -85,6 +99,12 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
   }
 
   useEffect(load, [])
+
+  useEffect(() => {
+    if (initialTab) {
+      setClubTab(initialTab)
+    }
+  }, [initialTab])
 
   async function saveClub(e: FormEvent) {
     e.preventDefault()
@@ -303,6 +323,7 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
     { id: 'notifications', label: 'Email, WhatsApp & Promemoria' },
     { id: 'payments', label: 'Pagamenti Stripe' },
     { id: 'bridge', label: 'Bridge HTTPS & Backup' },
+    ...(cloudSub ? [{ id: 'billing' as ClubTab, label: 'Abbonamento Cloud' }] : []),
   ]
 
   return (
@@ -1362,6 +1383,178 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
               </button>
             </div>
           </form>
+        )
+      })()}
+
+      {/* Cloud Subscription & Automated Billing */}
+      {clubTab === 'billing' && cloudSub && (() => {
+        const pricing = cloudSub.pricing || {
+          currency: 'EUR',
+          monthly_cents: 700,
+          yearly_cents: 6900,
+          yearly_monthly_cents: 575,
+          yearly_savings_percent: 18,
+          trial_days: 30,
+          monthly_enabled: cloudSub.stripe_enabled,
+          yearly_enabled: cloudSub.stripe_enabled,
+          stripe_enabled: cloudSub.stripe_enabled,
+        }
+        const planLabel =
+          cloudSub.plan === 'saas_yearly'
+            ? 'MiaASD Cloud Annuale'
+            : cloudSub.plan === 'saas_monthly'
+              ? 'MiaASD Cloud Mensile'
+              : 'Prova gratuita MiaASD Cloud'
+        const isPastDue = cloudSub.billing_status === 'past_due'
+        const statusBadge = isPastDue
+          ? { label: 'Pagamento in sospeso', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
+          : cloudSub.status === 'active'
+            ? { label: 'Attivo', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' }
+            : cloudSub.status === 'trial'
+              ? { label: `Prova gratuita (${cloudSub.days_remaining} gg rimasti)`, cls: 'bg-sky-100 text-sky-800 border-sky-200' }
+              : { label: cloudSub.status === 'suspended' ? 'Sospeso' : 'Scaduto', cls: 'bg-rose-100 text-rose-800 border-rose-200' }
+        const renewalDate = cloudSub.status === 'active' ? cloudSub.paid_until : cloudSub.trial_expires_at
+
+        return (
+          <div className="space-y-5">
+            {/* Current Plan Summary */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <h2 className="text-base font-semibold text-slate-900">{planLabel}</h2>
+                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${statusBadge.cls}`}>
+                      {statusBadge.label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Spazio Cloud: <strong className="text-slate-700 font-mono">{cloudSub.slug}</strong>
+                    {renewalDate && !renewalDate.startsWith('0001-') && (
+                      <> · {cloudSub.status === 'active' ? 'Prossimo rinnovo / copertura fino al' : 'Scadenza prova'}: <strong className="text-slate-700">{formatDateIT(renewalDate)}</strong></>
+                    )}
+                  </p>
+                </div>
+                {cloudSub.has_customer && onOpenStripePortal && (
+                  <button
+                    type="button"
+                    disabled={billingBusy}
+                    onClick={onOpenStripePortal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium disabled:opacity-50 transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Gestisci fatture e carta (Stripe)
+                  </button>
+                )}
+              </div>
+
+              {isPastDue && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900">
+                  <strong>Attenzione:</strong> l&apos;ultimo addebito automatico non è andato a buon fine. Aggiorna il metodo di pagamento dal portale Stripe per evitare la sospensione dello spazio Cloud.
+                </div>
+              )}
+
+              {cloudSub.cancel_at_period_end && (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-700">
+                  L&apos;abbonamento è impostato per non rinnovarsi al termine del periodo corrente. Puoi riattivarlo in qualsiasi momento dal portale Stripe.
+                </div>
+              )}
+            </div>
+
+            {/* Near-Cost Plan Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Monthly Plan */}
+              <div className={`bg-white rounded-2xl border p-6 shadow-2xs flex flex-col justify-between gap-4 ${cloudSub.plan === 'saas_monthly' && cloudSub.status === 'active' ? 'border-emerald-500 ring-1 ring-emerald-500/30' : 'border-slate-200/80'}`}>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Cloud Mensile</span>
+                    {cloudSub.plan === 'saas_monthly' && cloudSub.status === 'active' && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800">Piano attuale</span>
+                    )}
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1">
+                    <span className="text-3xl font-extrabold text-slate-900">{formatEuro(pricing.monthly_cents)}</span>
+                    <span className="text-sm text-slate-500">/ mese</span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">Zero vincoli annuali, disdici in 1 click dal portale Stripe.</p>
+                  <ul className="mt-4 space-y-2 text-xs text-slate-700">
+                    <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> Atleti, staff, gruppi e stagioni illimitati</li>
+                    <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> Iscrizioni online, portale soci e ricevute 730</li>
+                    <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> Fatturazione automatica Stripe</li>
+                  </ul>
+                </div>
+                {onStartStripeCheckout && pricing.monthly_enabled ? (
+                  <button
+                    type="button"
+                    disabled={billingBusy || (cloudSub.plan === 'saas_monthly' && cloudSub.status === 'active' && !cloudSub.cancel_at_period_end)}
+                    onClick={() => onStartStripeCheckout('monthly')}
+                    className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-sm font-semibold disabled:opacity-50 transition"
+                  >
+                    {cloudSub.plan === 'saas_monthly' && cloudSub.status === 'active' ? 'Piano attivo' : 'Attiva piano Mensile'}
+                  </button>
+                ) : (
+                  <div className="text-xs text-slate-400">Checkout Stripe mensile non ancora configurato sul server.</div>
+                )}
+              </div>
+
+              {/* Yearly Plan */}
+              <div className={`bg-white rounded-2xl border-2 p-6 shadow-2xs flex flex-col justify-between gap-4 ${cloudSub.plan === 'saas_yearly' && cloudSub.status === 'active' ? 'border-emerald-600 ring-1 ring-emerald-500/30' : 'border-emerald-500'}`}>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700">Cloud Annuale</span>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-600 text-white">
+                      {cloudSub.plan === 'saas_yearly' && cloudSub.status === 'active'
+                        ? 'Piano attuale'
+                        : `Risparmi ${pricing.yearly_savings_percent}%`}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1">
+                    <span className="text-3xl font-extrabold text-slate-900">{formatEuro(pricing.yearly_cents)}</span>
+                    <span className="text-sm text-slate-500">/ anno</span>
+                  </div>
+                  <p className="text-xs text-emerald-700 font-medium mt-1">
+                    Solo {formatEuro(pricing.yearly_monthly_cents)}/mese · Oltre l&apos;85% in meno rispetto ai gestionali da €400–600/anno
+                  </p>
+                  <ul className="mt-4 space-y-2 text-xs text-slate-700">
+                    <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> Tutto incluso nel piano Mensile, per 12 mesi</li>
+                    <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> Un&apos;unica fattura annuale scaricabile da Stripe</li>
+                    <li className="flex items-center gap-2"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> Zero lock-in: esporta SQLite quando vuoi</li>
+                  </ul>
+                </div>
+                {onStartStripeCheckout && pricing.yearly_enabled ? (
+                  <button
+                    type="button"
+                    disabled={billingBusy || (cloudSub.plan === 'saas_yearly' && cloudSub.status === 'active' && !cloudSub.cancel_at_period_end)}
+                    onClick={() => onStartStripeCheckout('yearly')}
+                    className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-50 transition"
+                  >
+                    {cloudSub.plan === 'saas_yearly' && cloudSub.status === 'active' ? 'Piano attivo' : 'Attiva piano Annuale'}
+                  </button>
+                ) : (
+                  <div className="text-xs text-slate-400">Checkout Stripe annuale non ancora configurato sul server.</div>
+                )}
+              </div>
+            </div>
+
+            {/* Zero Lock-In Guarantee */}
+            <div className="bg-slate-50 rounded-2xl border border-slate-200/80 p-5 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">Garanzia Zero Lock-In (Open Source AGPL-3.0)</div>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Anche se decidi di non rinnovare il Cloud, puoi sempre scaricare il backup completo (.zip con database SQLite e allegati) e continuare gratis sul tuo PC con la versione self-hosted.
+                  </p>
+                </div>
+              </div>
+              <a
+                href="/api/club/backup"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Scarica backup (.zip)
+              </a>
+            </div>
+          </div>
         )
       })()}
     </div>

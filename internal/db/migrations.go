@@ -633,6 +633,10 @@ var columnMigrations = []columnMigration{
 	{"events", "rsvp_open_days_before", "INTEGER NOT NULL DEFAULT 0"},
 	{"events", "rsvp_close_hours_before", "INTEGER NOT NULL DEFAULT 0"},
 	{"events", "credit_cost", "INTEGER NOT NULL DEFAULT 0"},
+
+	// MIAASD-37: Self-service zero-touch onboarding checklist state
+	{"organizations", "onboarding_dismissed", "INTEGER NOT NULL DEFAULT 0"},
+	{"organizations", "onboarding_completed_at", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(conn *sql.DB) error {

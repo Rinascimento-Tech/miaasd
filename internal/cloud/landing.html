@@ -169,9 +169,9 @@
 
     /* Comparison */
     .bg-white { background: var(--surface); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-    .compare-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 22px; }
+    .compare-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
     .plan-card {
-      background: var(--bg); border: 1px solid var(--border); border-radius: 18px; padding: 28px;
+      background: var(--bg); border: 1px solid var(--border); border-radius: 18px; padding: 26px;
       display: flex; flex-direction: column; justify-content: space-between;
     }
     .plan-card.featured {
@@ -183,9 +183,17 @@
       letter-spacing: 0.06em; padding: 4px 10px; border-radius: 999px; margin-bottom: 12px;
     }
     .plan-badge.free { background: #e2e8f0; color: #334155; }
-    .plan-badge.wip { background: var(--amber-soft); color: var(--amber-ink); }
-    .plan-price { font-size: 24px; font-weight: 800; margin: 6px 0 6px; letter-spacing: -0.02em; }
+    .plan-badge.cloud { background: var(--emerald-soft); color: var(--emerald-dark); }
+    .plan-badge.best { background: var(--emerald); color: #fff; }
+    .plan-price { font-size: 28px; font-weight: 800; margin: 6px 0 4px; letter-spacing: -0.025em; }
+    .plan-price small { font-size: 14px; font-weight: 500; color: var(--muted); }
+    .plan-subprice { font-size: 12px; font-weight: 600; color: var(--emerald-dark); margin: 0 0 10px; }
     .plan-note { font-size: 13px; color: var(--muted); margin: 0 0 18px; }
+    .savings-callout {
+      margin-top: 22px; padding: 14px 18px; border-radius: 14px;
+      background: var(--emerald-soft); border: 1px solid #a7f3d0; color: #065f46;
+      font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
     .checklist { list-style: none; padding: 0; margin: 0 0 24px; display: grid; gap: 9px; font-size: 14px; }
     .checklist li { display: flex; gap: 9px; align-items: flex-start; }
     .check { color: var(--emerald); font-weight: 800; }
@@ -285,11 +293,11 @@
       </a>
       <nav class="nav-links" aria-label="Navigazione principale">
         <a href="#funzionalita">Funzionalità</a>
-        <a href="#confronto">Self-Hosted vs Cloud</a>
-        <a href="#prova">Accesso in anteprima</a>
+        <a href="#confronto">Prezzi</a>
+        <a href="#prova">Prova gratis</a>
         <a href="#faq">FAQ</a>
       </nav>
-      <a class="btn btn-primary" href="#prova">Ottieni l'accesso in anteprima</a>
+      <a class="btn btn-primary" href="#prova">Prova gratis {{TRIAL_DAYS}} giorni</a>
     </div>
   </header>
 
@@ -303,13 +311,13 @@
             Tesseramenti, certificati medici, iscrizioni online, quote, ricevute 730, presenze e portale soci in un unico strumento veloce. Usalo gratis sul tuo PC con un solo eseguibile, oppure provalo subito nel Cloud.
           </p>
           <div class="hero-cta">
-            <a class="btn btn-primary" href="#prova">Ottieni l'accesso in anteprima</a>
-            <a class="btn btn-ghost-dark" href="https://github.com/Rinascimento-Tech/miaasd" target="_blank" rel="noopener">Codice sorgente su GitHub</a>
+            <a class="btn btn-primary" href="#prova">Prova Cloud gratis {{TRIAL_DAYS}} giorni</a>
+            <a class="btn btn-ghost-dark" href="#confronto">Vedi prezzi trasparenti</a>
           </div>
           <div class="hero-meta">
-            <span>✓ Nessuna carta richiesta</span>
+            <span>✓ Da €{{PRICE_YEARLY_MONTHLY}}/mese (o gratis self-hosted)</span>
             <span>✓ Backup SQLite in 1 click</span>
-            <span>✓ Windows, Linux e macOS</span>
+            <span>✓ Atleti e staff illimitati</span>
           </div>
         </div>
 
@@ -419,43 +427,65 @@
     <section id="confronto" class="bg-white">
       <div class="container">
         <div class="section-head">
-          <div class="eyebrow">I tuoi dati restano sempre tuoi</div>
-          <h2>Scegli come usarlo: sul tuo PC oppure nel Cloud</h2>
-          <p class="section-sub">Stesso identico software, stesso formato database SQLite: puoi iniziare in Cloud e passare al tuo PC quando vuoi (o viceversa) con un clic.</p>
+          <div class="eyebrow">Prezzi a costo infrastrutturale · Zero lock-in</div>
+          <h2>Gratis sul tuo PC, oppure Cloud a prezzo trasparente</h2>
+          <p class="section-sub">Stesso identico software open source, atleti illimitati e nessun sovrapprezzo per stagione o numero di tesserati. Inizia con {{TRIAL_DAYS}} giorni gratuiti senza carta.</p>
         </div>
 
         <div class="compare-grid">
           <div class="plan-card">
             <div>
               <span class="plan-badge free">Open Source · AGPL-3.0</span>
-              <h3>Self-Hosted (sul tuo PC o server)</h3>
-              <div class="plan-price">Gratis per sempre</div>
-              <p class="plan-note">Un singolo file eseguibile con database SQLite integrato. Zero Docker, zero configurazioni complicate.</p>
+              <h3>Self-Hosted</h3>
+              <div class="plan-price">€0 <small>/ per sempre</small></div>
+              <p class="plan-note">Sul tuo PC Windows, Linux, macOS o sul tuo server. Un singolo file eseguibile con database SQLite integrato.</p>
               <ul class="checklist">
-                <li><span class="check">✓</span><span>Tutte le funzionalità complete, senza limiti di atleti</span></li>
-                <li><span class="check">✓</span><span>Doppio clic su Windows (con icona tray), Linux o macOS</span></li>
+                <li><span class="check">✓</span><span>Tutte le funzionalità, atleti e staff illimitati</span></li>
+                <li><span class="check">✓</span><span>Zero Docker, zero configurazioni complicate</span></li>
                 <li><span class="check">✓</span><span>Dati 100% in locale sul tuo computer o server</span></li>
-                <li><span class="check">✓</span><span>Backup completo in 1 click e codice ispezionabile</span></li>
+                <li><span class="check">✓</span><span>Migrazione 1-click da Golee, Excel e CSV</span></li>
               </ul>
             </div>
-            <a class="btn btn-secondary" href="https://github.com/Rinascimento-Tech/miaasd" target="_blank" rel="noopener">Vai al repository GitHub</a>
+            <a class="btn btn-secondary" href="https://github.com/Rinascimento-Tech/miaasd" target="_blank" rel="noopener">Scarica da GitHub</a>
+          </div>
+
+          <div class="plan-card">
+            <div>
+              <span class="plan-badge cloud">Cloud Mensile</span>
+              <h3>MiaASD Cloud Mensile</h3>
+              <div class="plan-price">€{{PRICE_MONTHLY}} <small>/ mese</small></div>
+              <div class="plan-subprice">{{TRIAL_DAYS}} giorni di prova gratuita · Disdici quando vuoi</div>
+              <p class="plan-note">Ideale per iniziare senza vincoli annuali. Pagamento automatico sicuro con Stripe.</p>
+              <ul class="checklist">
+                <li><span class="check">✓</span><span>Indirizzo dedicato <strong>tuoclub.{{BASE_DOMAIN}}</strong> con HTTPS</span></li>
+                <li><span class="check">✓</span><span>Iscrizioni online, portale soci PWA e pagamenti Stripe</span></li>
+                <li><span class="check">✓</span><span>Atleti, gruppi, ricevute 730 e certificati illimitati</span></li>
+                <li><span class="check">✓</span><span><strong>Zero lock-in:</strong> backup SQLite sempre scaricabile</span></li>
+              </ul>
+            </div>
+            <a class="btn btn-secondary" href="#prova">Inizia la prova gratuita</a>
           </div>
 
           <div class="plan-card featured">
             <div>
-              <span class="plan-badge wip">In lavorazione · Accesso anticipato</span>
-              <h3>MiaASD Cloud gestito</h3>
-              <div class="plan-price">Accesso in anteprima</div>
-              <p class="plan-note">Servizio Cloud attualmente in lavorazione: provalo liberamente senza carta di credito, senza impegno.</p>
+              <span class="plan-badge best">Consigliato · Risparmi il {{YEARLY_SAVINGS_PCT}}%</span>
+              <h3>MiaASD Cloud Annuale</h3>
+              <div class="plan-price">€{{PRICE_YEARLY}} <small>/ anno</small></div>
+              <div class="plan-subprice">Solo €{{PRICE_YEARLY_MONTHLY}}/mese · {{TRIAL_DAYS}} giorni gratis</div>
+              <p class="plan-note">Tutta la stagione sportiva coperta a meno del costo di due caffè al mese, senza costi nascosti.</p>
               <ul class="checklist">
-                <li><span class="check">✓</span><span>Indirizzo dedicato <strong>tuoclub.{{BASE_DOMAIN}}</strong> con HTTPS automatico</span></li>
-                <li><span class="check">✓</span><span>Pronto in 30 secondi, accessibile da pc e smartphone</span></li>
-                <li><span class="check">✓</span><span>Moduli di iscrizione online e portale soci sempre raggiungibili</span></li>
-                <li><span class="check">✓</span><span><strong>Zero lock-in:</strong> scarichi il tuo SQLite in 1 click quando vuoi</span></li>
+                <li><span class="check">✓</span><span>Tutto incluso nel piano Cloud Mensile</span></li>
+                <li><span class="check">✓</span><span>Risparmi il {{YEARLY_SAVINGS_PCT}}% rispetto al pagamento mensile</span></li>
+                <li><span class="check">✓</span><span>Fattura e gestione abbonamento self-service via Stripe</span></li>
+                <li><span class="check">✓</span><span>Passaggio a self-hosted in 1 click in qualsiasi momento</span></li>
               </ul>
             </div>
-            <a class="btn btn-primary" href="#prova">Ottieni l'accesso in anteprima</a>
+            <a class="btn btn-primary" href="#prova">Prova gratis {{TRIAL_DAYS}} giorni</a>
           </div>
+        </div>
+
+        <div class="savings-callout">
+          <span><strong>Confronto trasparente:</strong> i gestionali tradizionali per ASD (come Golee) costano tipicamente <strong>€400–600/anno</strong> con limiti per tesserati o moduli extra. Con MiaASD Cloud risparmi oltre l'<strong>85%</strong> e resti proprietario del tuo database.</span>
         </div>
       </div>
     </section>
@@ -534,8 +564,8 @@
             <p>Ogni società ha il proprio file database SQLite standard. In qualsiasi momento puoi scaricare il backup completo in 1 click dalla schermata Impostazioni e aprirlo sul tuo PC con la versione gratuita self-hosted (o ispezionarlo con qualunque strumento SQLite).</p>
           </details>
           <details>
-            <summary>Quanto costerà il servizio Cloud?</summary>
-            <p>Il servizio Cloud è attualmente in lavorazione e le tariffe sono in fase di definizione insieme alle prime ASD pilota. Puoi ottenere subito l'accesso in anteprima gratuito senza inserire carte di credito. La versione self-hosted resta sempre gratuita e open source (GNU AGPL-3.0).</p>
+            <summary>Quanto costa il servizio Cloud?</summary>
+            <p>MiaASD Cloud ha un prezzo vicino al puro costo infrastrutturale: <strong>€{{PRICE_MONTHLY}}/mese</strong> oppure <strong>€{{PRICE_YEARLY}}/anno</strong> (€{{PRICE_YEARLY_MONTHLY}}/mese, risparmi il {{YEARLY_SAVINGS_PCT}}%), con atleti e funzionalità illimitate e <strong>{{TRIAL_DAYS}} giorni di prova gratuita</strong> senza carta di credito. La fatturazione è completamente automatica via Stripe e puoi disdire o scaricare il backup SQLite in 1 click quando vuoi. La versione self-hosted resta sempre gratuita e open source (GNU AGPL-3.0).</p>
           </details>
           <details>
             <summary>Possiamo importare i soci che abbiamo già su Excel?</summary>

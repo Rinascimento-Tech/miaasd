@@ -109,6 +109,20 @@ func (m CloudMailer) NotifyRequesterRejected(rec TenantRecord, reason string) {
 	m.sendAsync(rec.OwnerEmail, subject, body)
 }
 
+func (m CloudMailer) NotifyPaymentFailed(rec TenantRecord, baseDomain string) {
+	subject := fmt.Sprintf("[MiaASD Cloud] Pagamento abbonamento non riuscito — %s", fallbackStr(rec.ClubName, rec.Slug))
+	body := fmt.Sprintf(
+		"Ciao %s,\n\n"+
+			"non siamo riusciti ad addebitare il rinnovo dell'abbonamento MiaASD Cloud per %s.\n\n"+
+			"Accedi al tuo gestionale (Impostazioni Club → Abbonamento Cloud → Portale fatturazione) per aggiornare il metodo di pagamento ed evitare interruzioni:\n"+
+			"https://%s.%s\n\n"+
+			"Ricorda che i tuoi dati restano sempre accessibili e puoi scaricare il backup SQLite in qualsiasi momento.\n\n"+
+			"Il team MiaASD (Rinascimento Tech)\n",
+		fallbackStr(rec.OwnerName, "referente"), fallbackStr(rec.ClubName, rec.Slug), rec.Slug, baseDomain,
+	)
+	m.sendAsync(rec.OwnerEmail, subject, body)
+}
+
 func fallbackStr(s, def string) string {
 	if strings.TrimSpace(s) == "" {
 		return def

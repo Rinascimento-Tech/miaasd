@@ -16,13 +16,46 @@ import (
 	"time"
 )
 
+const (
+	DefaultMonthlyPriceCents = 700  // €7/month
+	DefaultYearlyPriceCents  = 6900 // €69/year (€5.75/month, ~18% savings)
+)
+
+// PricingInfo exposes transparent near-cost Cloud SaaS pricing metadata to the landing page and SPA.
+type PricingInfo struct {
+	Currency             string `json:"currency"`
+	MonthlyCents         int    `json:"monthly_cents"`
+	YearlyCents          int    `json:"yearly_cents"`
+	YearlyMonthlyCents   int    `json:"yearly_monthly_cents"`
+	YearlySavingsPercent int    `json:"yearly_savings_percent"`
+	TrialDays            int    `json:"trial_days"`
+	MonthlyEnabled       bool   `json:"monthly_enabled"`
+	YearlyEnabled        bool   `json:"yearly_enabled"`
+	StripeEnabled        bool   `json:"stripe_enabled"`
+}
+
 // StripeConfig holds Stripe SaaS billing settings loaded from environment variables.
 type StripeConfig struct {
-	SecretKey     string
-	WebhookSecret string
-	PriceMonthly  string
-	PriceYearly   string
-	APIBase       string
+	SecretKey         string
+	WebhookSecret     string
+	PriceMonthly      string
+	PriceYearly       string
+	MonthlyPriceCents int
+	YearlyPriceCents  int
+	Currency          string
+	APIBase           string
+}
+
+func envPositiveInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return fallback
+	}
+	return v
 }
 
 func StripeConfigFromEnv() StripeConfig {
@@ -30,13 +63,74 @@ func StripeConfigFromEnv() StripeConfig {
 	if base == "" {
 		base = "https://api.stripe.com"
 	}
-	return StripeConfig{
-		SecretKey:     strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")),
-		WebhookSecret: strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET")),
-		PriceMonthly:  strings.TrimSpace(os.Getenv("STRIPE_PRICE_MONTHLY")),
-		PriceYearly:   strings.TrimSpace(os.Getenv("STRIPE_PRICE_YEARLY")),
-		APIBase:       base,
+	cur := strings.ToUpper(strings.TrimSpace(os.Getenv("CLOUD_PRICE_CURRENCY")))
+	if cur == "" {
+		cur = "EUR"
 	}
+	return StripeConfig{
+		SecretKey:         strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")),
+		WebhookSecret:     strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET")),
+		PriceMonthly:      strings.TrimSpace(os.Getenv("STRIPE_PRICE_MONTHLY")),
+		PriceYearly:       strings.TrimSpace(os.Getenv("STRIPE_PRICE_YEARLY")),
+		MonthlyPriceCents: envPositiveInt("CLOUD_PRICE_MONTHLY_CENTS", DefaultMonthlyPriceCents),
+		YearlyPriceCents:  envPositiveInt("CLOUD_PRICE_YEARLY_CENTS", DefaultYearlyPriceCents),
+		Currency:          cur,
+		APIBase:           base,
+	}
+}
+
+func (c StripeConfig) PricingInfo() PricingInfo {
+	monthly := c.MonthlyPriceCents
+	if monthly <= 0 {
+		monthly = DefaultMonthlyPriceCents
+	}
+	yearly := c.YearlyPriceCents
+	if yearly <= 0 {
+		yearly = DefaultYearlyPriceCents
+	}
+	cur := c.Currency
+	if cur == "" {
+		cur = "EUR"
+	}
+	yearlyMonthly := (yearly + 6) / 12
+	savingsPct := 0
+	if annualFromMonthly := monthly * 12; annualFromMonthly > yearly && annualFromMonthly > 0 {
+		savingsPct = ((annualFromMonthly-yearly)*100 + annualFromMonthly/2) / annualFromMonthly
+	}
+	return PricingInfo{
+		Currency:             cur,
+		MonthlyCents:         monthly,
+		YearlyCents:          yearly,
+		YearlyMonthlyCents:   yearlyMonthly,
+		YearlySavingsPercent: savingsPct,
+		TrialDays:            DefaultSaaSTrialDays,
+		MonthlyEnabled:       c.SecretKey != "" && c.PriceMonthly != "",
+		YearlyEnabled:        c.SecretKey != "" && c.PriceYearly != "",
+		StripeEnabled:        c.Enabled(),
+	}
+}
+
+func formatEuroCompactIT(cents int) string {
+	euros := cents / 100
+	rem := cents % 100
+	if rem == 0 {
+		return strconv.Itoa(euros)
+	}
+	return fmt.Sprintf("%d,%02d", euros, rem)
+}
+
+func (c StripeConfig) PlanForPriceID(priceID string) string {
+	priceID = strings.TrimSpace(priceID)
+	if priceID == "" {
+		return ""
+	}
+	if c.PriceYearly != "" && priceID == c.PriceYearly {
+		return "saas_yearly"
+	}
+	if c.PriceMonthly != "" && priceID == c.PriceMonthly {
+		return "saas_monthly"
+	}
+	return ""
 }
 
 func (c StripeConfig) Enabled() bool {
@@ -213,6 +307,7 @@ func (tm *TenantManager) handleStripeWebhook(w http.ResponseWriter, r *http.Requ
 	}
 
 	var evt struct {
+		ID   string `json:"id"`
 		Type string `json:"type"`
 		Data struct {
 			Object struct {
@@ -220,16 +315,28 @@ func (tm *TenantManager) handleStripeWebhook(w http.ResponseWriter, r *http.Requ
 				ClientReferenceID   string            `json:"client_reference_id"`
 				Customer            string            `json:"customer"`
 				Subscription        string            `json:"subscription"`
+				Status              string            `json:"status"`
+				CancelAtPeriodEnd   bool              `json:"cancel_at_period_end"`
 				Metadata            map[string]string `json:"metadata"`
 				CurrentPeriodEnd    int64             `json:"current_period_end"`
 				SubscriptionDetails struct {
 					Metadata map[string]string `json:"metadata"`
 				} `json:"subscription_details"`
+				Items struct {
+					Data []struct {
+						Price struct {
+							ID string `json:"id"`
+						} `json:"price"`
+					} `json:"data"`
+				} `json:"items"`
 				Lines struct {
 					Data []struct {
 						Period struct {
 							End int64 `json:"end"`
 						} `json:"period"`
+						Price struct {
+							ID string `json:"id"`
+						} `json:"price"`
 					} `json:"data"`
 				} `json:"lines"`
 			} `json:"object"`
@@ -252,11 +359,19 @@ func (tm *TenantManager) handleStripeWebhook(w http.ResponseWriter, r *http.Requ
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 
+	now := time.Now().UTC()
+	if evt.ID != "" {
+		if _, seen := tm.processedStripeEvents[evt.ID]; seen {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "duplicate": true})
+			return
+		}
+	}
+
 	if slug == "" && (obj.Customer != "" || obj.Subscription != "" || obj.ID != "") {
 		for k, rec := range tm.records {
 			if (obj.Customer != "" && rec.StripeCustomerID == obj.Customer) ||
 				(obj.Subscription != "" && rec.StripeSubscriptionID == obj.Subscription) ||
-				(evt.Type == "customer.subscription.deleted" && rec.StripeSubscriptionID == obj.ID) {
+				((evt.Type == "customer.subscription.deleted" || evt.Type == "customer.subscription.updated") && rec.StripeSubscriptionID == obj.ID) {
 				slug = k
 				break
 			}
@@ -268,8 +383,12 @@ func (tm *TenantManager) handleStripeWebhook(w http.ResponseWriter, r *http.Requ
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "ignored": true})
 		return
 	}
+	if evt.ID != "" && rec.LastStripeEventID == evt.ID {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "duplicate": true, "slug": slug})
+		return
+	}
 
-	now := time.Now().UTC()
+	var notifyPaymentFailed bool
 	switch evt.Type {
 	case "checkout.session.completed":
 		if obj.Customer != "" {
@@ -293,6 +412,8 @@ func (tm *TenantManager) handleStripeWebhook(w http.ResponseWriter, r *http.Requ
 		}
 		rec.PaidUntil = base.AddDate(0, 0, days)
 		rec.Suspended = false
+		rec.BillingStatus = "active"
+		rec.CancelAtPeriodEnd = false
 
 	case "invoice.paid":
 		if obj.Customer != "" {
@@ -306,6 +427,9 @@ func (tm *TenantManager) handleStripeWebhook(w http.ResponseWriter, r *http.Requ
 			if l.Period.End > periodEnd {
 				periodEnd = l.Period.End
 			}
+			if detected := tm.Stripe.PlanForPriceID(l.Price.ID); detected != "" {
+				rec.Plan = detected
+			}
 		}
 		if periodEnd > 0 {
 			// Add 3-day grace window after period_end
@@ -314,14 +438,70 @@ func (tm *TenantManager) handleStripeWebhook(w http.ResponseWriter, r *http.Requ
 			rec.PaidUntil = now.AddDate(0, 0, 35)
 		}
 		rec.Suspended = false
+		rec.BillingStatus = "active"
+
+	case "invoice.payment_failed":
+		if obj.Customer != "" {
+			rec.StripeCustomerID = obj.Customer
+		}
+		if obj.Subscription != "" {
+			rec.StripeSubscriptionID = obj.Subscription
+		}
+		rec.BillingStatus = "past_due"
+		notifyPaymentFailed = true
+
+	case "customer.subscription.updated":
+		if obj.Customer != "" {
+			rec.StripeCustomerID = obj.Customer
+		}
+		if obj.ID != "" {
+			rec.StripeSubscriptionID = obj.ID
+		}
+		for _, item := range obj.Items.Data {
+			if detected := tm.Stripe.PlanForPriceID(item.Price.ID); detected != "" {
+				rec.Plan = detected
+				break
+			}
+		}
+		rec.CancelAtPeriodEnd = obj.CancelAtPeriodEnd
+		if st := strings.ToLower(strings.TrimSpace(obj.Status)); st != "" {
+			rec.BillingStatus = st
+			switch st {
+			case "active", "trialing":
+				rec.Suspended = false
+				if obj.CurrentPeriodEnd > 0 {
+					rec.PaidUntil = time.Unix(obj.CurrentPeriodEnd, 0).UTC().AddDate(0, 0, 3)
+				}
+			case "canceled", "unpaid":
+				rec.Suspended = true
+			}
+		}
 
 	case "customer.subscription.deleted":
 		if rec.StripeSubscriptionID == "" || rec.StripeSubscriptionID == obj.ID {
 			rec.Suspended = true
+			rec.BillingStatus = "canceled"
+			rec.CancelAtPeriodEnd = false
 		}
+	}
+
+	if evt.ID != "" {
+		if len(tm.processedStripeEvents) > 5000 {
+			cutoff := now.Add(-48 * time.Hour)
+			for k, ts := range tm.processedStripeEvents {
+				if ts.Before(cutoff) {
+					delete(tm.processedStripeEvents, k)
+				}
+			}
+		}
+		tm.processedStripeEvents[evt.ID] = now
+		rec.LastStripeEventID = evt.ID
 	}
 
 	tm.records[slug] = rec
 	_ = tm.saveRecordsLocked()
+	if notifyPaymentFailed {
+		tm.Mailer.NotifyPaymentFailed(rec, tm.BaseDomain)
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "slug": slug, "status": rec.EffectiveStatus(now)})
 }

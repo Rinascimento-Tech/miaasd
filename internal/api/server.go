@@ -72,6 +72,8 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	// Protected routes
 	mux.Handle("GET /api/me", s.requireAuth(s.handleMe))
 	mux.Handle("GET /api/dashboard", s.requireAuth(s.handleDashboard))
+	mux.Handle("GET /api/onboarding", s.requireAuth(s.handleGetOnboarding))
+	mux.Handle("PUT /api/onboarding", s.requireRole(s.handleUpdateOnboarding, "admin", "secretary"))
 
 	// Club & Seasons (admin for mutations & backup)
 	mux.Handle("GET /api/club", s.requireAuth(s.handleGetClub))

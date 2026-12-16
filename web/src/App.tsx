@@ -17,7 +17,7 @@ import {
   ChevronRight,
   X,
 } from 'lucide-react'
-import { apiFetch, type Athlete, type CloudSubscription, type MeResponse } from './lib/api'
+import { apiFetch, formatEuro, type Athlete, type CloudSubscription, type MeResponse } from './lib/api'
 import { AcceptInvitePage, LoginPage, SetupPage } from './pages/AuthPages'
 import { DashboardPage } from './pages/DashboardPage'
 import { AthletesPage } from './pages/AthletesPage'
@@ -25,7 +25,7 @@ import { GroupsPage } from './pages/GroupsPage'
 import { FinancePage } from './pages/FinancePage'
 import { CalendarPage } from './pages/CalendarPage'
 import { EnrollFormsPage, PublicEnrollPage } from './pages/EnrollPages'
-import { ClubSettingsPage } from './pages/ClubSettingsPage'
+import { ClubSettingsPage, type ClubTab } from './pages/ClubSettingsPage'
 import { StaffPage } from './pages/StaffPage'
 import { DocumentsPage } from './pages/DocumentsPage'
 import { GovernancePage, MemberPortalPage } from './pages/GovernancePage'
@@ -89,7 +89,9 @@ function AuthenticatedApp() {
   const [cloudSub, setCloudSub] = useState<CloudSubscription | null>(null)
   const [billingBusy, setBillingBusy] = useState(false)
   const [globalAlert, setGlobalAlert] = useState('')
+  const [globalNotice, setGlobalNotice] = useState('')
   const [tab, setTab] = useState('dashboard')
+  const [clubSubtab, setClubSubtab] = useState<ClubTab>('fiscal')
   const [athleteGroupFilter, setAthleteGroupFilter] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
@@ -125,6 +127,19 @@ function AuthenticatedApp() {
   }
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const billingParam = params.get('billing')
+    if (billingParam === 'success') {
+      setGlobalNotice('Abbonamento MiaASD Cloud attivato con successo! Grazie per il supporto.')
+      params.delete('billing')
+      const qs = params.toString()
+      window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''))
+    } else if (billingParam === 'cancel') {
+      setGlobalNotice('Procedura di pagamento annullata. Puoi attivare il piano Cloud quando vuoi da Club → Abbonamento Cloud.')
+      params.delete('billing')
+      const qs = params.toString()
+      window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''))
+    }
     bootstrap()
   }, [])
 
@@ -225,7 +240,11 @@ function AuthenticatedApp() {
   const safeTab = allowedNav.some((item) => item.id === tab) ? tab : 'dashboard'
   const activeNavItem = allowedNav.find((i) => i.id === safeTab)
   const showCloudBanner =
-    cloudSub && (cloudSub.status === 'expired' || cloudSub.status === 'suspended' || (cloudSub.status === 'trial' && cloudSub.days_remaining <= 14))
+    cloudSub &&
+    (cloudSub.status === 'expired' ||
+      cloudSub.status === 'suspended' ||
+      cloudSub.billing_status === 'past_due' ||
+      (cloudSub.status === 'trial' && cloudSub.days_remaining <= 14))
 
   const sections: NavSection[] = ['top', 'club', 'members', 'accounting']
   const filteredNavForCmd = allowedNav.filter((item) =>
@@ -396,33 +415,35 @@ function AuthenticatedApp() {
         {showCloudBanner && (
           <div
             className={`px-6 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 border-b no-print ${
-              cloudSub.status === 'trial'
+              cloudSub.status === 'trial' || cloudSub.billing_status === 'past_due'
                 ? 'bg-amber-50 border-amber-200 text-amber-900'
                 : 'bg-red-50 border-red-200 text-red-900'
             }`}
           >
             <span>
-              {cloudSub.status === 'trial'
-                ? `Accesso in anteprima MiaASD Cloud: restano ${cloudSub.days_remaining} giorni.`
-                : 'Abbonamento MiaASD Cloud scaduto o sospeso (modalità sola lettura; il backup resta sempre scaricabile).'}
+              {cloudSub.billing_status === 'past_due'
+                ? 'Pagamento abbonamento MiaASD Cloud non riuscito: aggiorna la carta dal portale Stripe per evitare interruzioni.'
+                : cloudSub.status === 'trial'
+                  ? `Prova gratuita MiaASD Cloud: restano ${cloudSub.days_remaining} giorni (da ${formatEuro(cloudSub.pricing?.yearly_monthly_cents || 575)}/mese con piano annuale).`
+                  : 'Abbonamento MiaASD Cloud scaduto o sospeso (modalità sola lettura; il backup resta sempre scaricabile).'}
             </span>
-            {userRole === 'admin' && cloudSub.stripe_enabled && (
+            {userRole === 'admin' && (
               <div className="flex items-center gap-2">
-                {cloudSub.status !== 'active' && (
+                {cloudSub.stripe_enabled && cloudSub.status !== 'active' && (
                   <>
                     <button
                       disabled={billingBusy}
                       onClick={() => startStripeCheckout('monthly')}
                       className="px-3 py-1 rounded bg-emerald-600 text-white font-medium hover:bg-emerald-700 disabled:opacity-50"
                     >
-                      Attiva Mensile
+                      Mensile {formatEuro(cloudSub.pricing?.monthly_cents || 700)}
                     </button>
                     <button
                       disabled={billingBusy}
                       onClick={() => startStripeCheckout('yearly')}
                       className="px-3 py-1 rounded bg-slate-900 text-white font-medium hover:bg-slate-800 disabled:opacity-50"
                     >
-                      Attiva Annuale
+                      Annuale {formatEuro(cloudSub.pricing?.yearly_cents || 6900)}
                     </button>
                   </>
                 )}
@@ -435,8 +456,26 @@ function AuthenticatedApp() {
                     Fatturazione
                   </button>
                 )}
+                <button
+                  onClick={() => {
+                    setClubSubtab('billing')
+                    setTab('club')
+                  }}
+                  className="px-3 py-1 rounded bg-white/80 border border-current/20 font-medium hover:bg-white"
+                >
+                  Dettagli piano
+                </button>
               </div>
             )}
+          </div>
+        )}
+
+        {globalNotice && (
+          <div className="px-6 py-2.5 text-xs bg-emerald-50 border-b border-emerald-200 text-emerald-900 flex items-center justify-between no-print">
+            <span>{globalNotice}</span>
+            <button onClick={() => setGlobalNotice('')} className="font-semibold hover:underline">
+              Chiudi
+            </button>
           </div>
         )}
 
@@ -453,7 +492,15 @@ function AuthenticatedApp() {
           {safeTab === 'dashboard' && (
             <DashboardPage
               seasonName={me.active_season?.name || ''}
-              onNavigate={(t) => allowedNav.some((i) => i.id === t) && setTab(t)}
+              canManageOnboarding={userRole === 'admin' || userRole === 'secretary'}
+              onNavigate={(t, subtab) => {
+                if (t === 'club' && subtab) {
+                  setClubSubtab(subtab as ClubTab)
+                }
+                if (allowedNav.some((i) => i.id === t)) {
+                  setTab(t)
+                }
+              }}
             />
           )}
           {safeTab === 'athletes' && (
@@ -474,7 +521,16 @@ function AuthenticatedApp() {
           {safeTab === 'calendar' && <CalendarPage />}
           {safeTab === 'governance' && <GovernancePage />}
           {safeTab === 'staff' && <StaffPage currentUserRole={me.user.role} />}
-          {safeTab === 'club' && <ClubSettingsPage onSeasonChanged={bootstrap} />}
+          {safeTab === 'club' && (
+            <ClubSettingsPage
+              onSeasonChanged={bootstrap}
+              initialTab={clubSubtab}
+              cloudSub={cloudSub}
+              billingBusy={billingBusy}
+              onStartStripeCheckout={startStripeCheckout}
+              onOpenStripePortal={openStripePortal}
+            />
+          )}
         </main>
       </div>
 

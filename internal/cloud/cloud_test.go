@@ -558,3 +558,226 @@ func TestCloudApprovalGateAndAdminUI(t *testing.T) {
 		}
 	}
 }
+
+func signTestStripeWebhook(payload []byte, secret string, ts int64) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(strconv.FormatInt(ts, 10)))
+	mac.Write([]byte("."))
+	mac.Write(payload)
+	return fmt.Sprintf("t=%d,v1=%s", ts, hex.EncodeToString(mac.Sum(nil)))
+}
+
+func TestCloudPricingAndLandingPage(t *testing.T) {
+	tm, err := NewTenantManager(t.TempDir(), "miaasd.org", "admin-tok", nil)
+	if err != nil {
+		t.Fatalf("NewTenantManager: %v", err)
+	}
+	tm.Stripe = StripeConfig{
+		SecretKey:         "sk_test_123",
+		PriceMonthly:      "price_monthly_7",
+		PriceYearly:       "price_yearly_69",
+		MonthlyPriceCents: 700,
+		YearlyPriceCents:  6900,
+		Currency:          "EUR",
+	}
+
+	// 1. Public pricing API
+	req := httptest.NewRequest(http.MethodGet, "http://miaasd.org/api/cloud/pricing", nil)
+	req.Host = "miaasd.org"
+	rec := httptest.NewRecorder()
+	tm.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/cloud/pricing = %d: %s", rec.Code, rec.Body.String())
+	}
+	var p PricingInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatalf("decode pricing: %v", err)
+	}
+	if p.MonthlyCents != 700 || p.YearlyCents != 6900 || p.YearlySavingsPercent != 18 || p.TrialDays != 30 {
+		t.Fatalf("unexpected pricing info: %+v", p)
+	}
+	if !p.StripeEnabled || !p.MonthlyEnabled || !p.YearlyEnabled {
+		t.Fatalf("expected stripe monthly & yearly enabled: %+v", p)
+	}
+
+	// 2. Landing page renders near-cost prices without unreplaced placeholders
+	landReq := httptest.NewRequest(http.MethodGet, "http://miaasd.org/", nil)
+	landReq.Host = "miaasd.org"
+	landRec := httptest.NewRecorder()
+	tm.ServeHTTP(landRec, landReq)
+	if landRec.Code != http.StatusOK {
+		t.Fatalf("GET / = %d", landRec.Code)
+	}
+	body := landRec.Body.Bytes()
+	if bytes.Contains(body, []byte("{{")) {
+		t.Fatalf("landing page contains unreplaced template placeholder")
+	}
+	for _, want := range []string{"€7", "€69", "5,75", "18%", "30 giorni"} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Fatalf("landing page missing expected pricing copy %q", want)
+		}
+	}
+}
+
+func TestCloudStripeLifecycleAndIdempotency(t *testing.T) {
+	tm, err := NewTenantManager(t.TempDir(), "miaasd.org", "admin-tok", nil)
+	if err != nil {
+		t.Fatalf("NewTenantManager: %v", err)
+	}
+	tm.Stripe = StripeConfig{
+		SecretKey:         "sk_test_123",
+		WebhookSecret:     "whsec_test_secret",
+		PriceMonthly:      "price_monthly_7",
+		PriceYearly:       "price_yearly_69",
+		MonthlyPriceCents: 700,
+		YearlyPriceCents:  6900,
+		Currency:          "EUR",
+	}
+
+	// Provision tenant
+	provReq := httptest.NewRequest(http.MethodPost, "/api/cloud/tenants", bytes.NewBufferString(`{"slug":"asd-billing"}`))
+	provReq.Header.Set("Authorization", "Bearer admin-tok")
+	provRec := httptest.NewRecorder()
+	tm.ServeHTTP(provRec, provReq)
+	if provRec.Code != http.StatusCreated {
+		t.Fatalf("provision = %d: %s", provRec.Code, provRec.Body.String())
+	}
+
+	sendWebhook := func(payload map[string]any) map[string]any {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/cloud/billing/stripe-webhook", bytes.NewReader(raw))
+		req.Header.Set("Stripe-Signature", signTestStripeWebhook(raw, tm.Stripe.WebhookSecret, time.Now().UTC().Unix()))
+		rec := httptest.NewRecorder()
+		tm.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("webhook %v = %d: %s", payload["type"], rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+
+	// 1. checkout.session.completed activates yearly plan
+	checkoutEvt := map[string]any{
+		"id":   "evt_checkout_1",
+		"type": "checkout.session.completed",
+		"data": map[string]any{
+			"object": map[string]any{
+				"client_reference_id": "asd-billing",
+				"customer":            "cus_123",
+				"subscription":        "sub_123",
+				"metadata":            map[string]string{"slug": "asd-billing", "plan": "saas_yearly"},
+			},
+		},
+	}
+	sendWebhook(checkoutEvt)
+	tm.mu.RLock()
+	rec1 := tm.records["asd-billing"]
+	tm.mu.RUnlock()
+	if rec1.Plan != "saas_yearly" || rec1.BillingStatus != "active" || rec1.EffectiveStatus(time.Now().UTC()) != "active" {
+		t.Fatalf("unexpected record after checkout: %+v", rec1)
+	}
+	paidUntilAfterFirst := rec1.PaidUntil
+
+	// 2. Duplicate delivery of evt_checkout_1 must be idempotent (must NOT double-extend PaidUntil)
+	dupOut := sendWebhook(checkoutEvt)
+	if dupOut["duplicate"] != true {
+		t.Fatalf("expected duplicate=true on replay, got %+v", dupOut)
+	}
+	tm.mu.RLock()
+	recAfterDup := tm.records["asd-billing"]
+	tm.mu.RUnlock()
+	if !recAfterDup.PaidUntil.Equal(paidUntilAfterFirst) {
+		t.Fatalf("duplicate webhook modified PaidUntil: %v vs %v", recAfterDup.PaidUntil, paidUntilAfterFirst)
+	}
+
+	// 3. invoice.payment_failed marks past_due without immediate suspension
+	sendWebhook(map[string]any{
+		"id":   "evt_fail_1",
+		"type": "invoice.payment_failed",
+		"data": map[string]any{
+			"object": map[string]any{
+				"customer":     "cus_123",
+				"subscription": "sub_123",
+			},
+		},
+	})
+	tm.mu.RLock()
+	recFail := tm.records["asd-billing"]
+	tm.mu.RUnlock()
+	if recFail.BillingStatus != "past_due" || recFail.Suspended {
+		t.Fatalf("expected past_due without immediate suspension, got %+v", recFail)
+	}
+
+	// 4. customer.subscription.updated syncs plan change to monthly + cancel_at_period_end
+	nextEnd := time.Now().UTC().AddDate(0, 1, 0).Unix()
+	sendWebhook(map[string]any{
+		"id":   "evt_sub_upd_1",
+		"type": "customer.subscription.updated",
+		"data": map[string]any{
+			"object": map[string]any{
+				"id":                   "sub_123",
+				"customer":             "cus_123",
+				"status":               "active",
+				"cancel_at_period_end": true,
+				"current_period_end":   nextEnd,
+				"items": map[string]any{
+					"data": []map[string]any{
+						{"price": map[string]any{"id": "price_monthly_7"}},
+					},
+				},
+			},
+		},
+	})
+	tm.mu.RLock()
+	recUpd := tm.records["asd-billing"]
+	tm.mu.RUnlock()
+	if recUpd.Plan != "saas_monthly" || !recUpd.CancelAtPeriodEnd || recUpd.BillingStatus != "active" {
+		t.Fatalf("expected monthly plan + cancel_at_period_end=true, got %+v", recUpd)
+	}
+
+	// 5. invoice.paid restores yearly plan when price_yearly is billed
+	yearEnd := time.Now().UTC().AddDate(1, 0, 0).Unix()
+	sendWebhook(map[string]any{
+		"id":   "evt_inv_paid_1",
+		"type": "invoice.paid",
+		"data": map[string]any{
+			"object": map[string]any{
+				"customer":     "cus_123",
+				"subscription": "sub_123",
+				"lines": map[string]any{
+					"data": []map[string]any{
+						{
+							"period": map[string]any{"end": yearEnd},
+							"price":  map[string]any{"id": "price_yearly_69"},
+						},
+					},
+				},
+			},
+		},
+	})
+	tm.mu.RLock()
+	recPaid := tm.records["asd-billing"]
+	tm.mu.RUnlock()
+	if recPaid.Plan != "saas_yearly" || recPaid.BillingStatus != "active" || recPaid.Suspended {
+		t.Fatalf("expected active saas_yearly after invoice.paid, got %+v", recPaid)
+	}
+
+	// 6. customer.subscription.deleted suspends tenant
+	sendWebhook(map[string]any{
+		"id":   "evt_sub_del_1",
+		"type": "customer.subscription.deleted",
+		"data": map[string]any{
+			"object": map[string]any{
+				"id":       "sub_123",
+				"customer": "cus_123",
+			},
+		},
+	})
+	tm.mu.RLock()
+	recDel := tm.records["asd-billing"]
+	tm.mu.RUnlock()
+	if !recDel.Suspended || recDel.BillingStatus != "canceled" || recDel.EffectiveStatus(time.Now().UTC()) != "suspended" {
+		t.Fatalf("expected suspended+canceled after deletion, got %+v", recDel)
+	}
+}

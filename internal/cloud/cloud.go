@@ -81,6 +81,9 @@ type TenantRecord struct {
 	Suspended            bool      `json:"suspended,omitempty"`
 	StripeCustomerID     string    `json:"stripe_customer_id,omitempty"`
 	StripeSubscriptionID string    `json:"stripe_subscription_id,omitempty"`
+	BillingStatus        string    `json:"billing_status,omitempty"`
+	CancelAtPeriodEnd    bool      `json:"cancel_at_period_end,omitempty"`
+	LastStripeEventID    string    `json:"last_stripe_event_id,omitempty"`
 }
 
 // IsApproved reports whether the tenant has been approved (empty ApprovalStatus is treated as approved for backward compatibility).
@@ -134,10 +137,11 @@ type TenantManager struct {
 	Mailer        CloudMailer
 	PowDifficulty int
 
-	mu               sync.RWMutex
-	tenants          map[string]*tenantHandle
-	records          map[string]TenantRecord
-	signupMu         sync.Mutex
+	mu                    sync.RWMutex
+	tenants               map[string]*tenantHandle
+	records               map[string]TenantRecord
+	processedStripeEvents map[string]time.Time
+	signupMu              sync.Mutex
 	signupHits       map[string][]time.Time
 	adminLoginHits   map[string][]time.Time
 	globalSignupHits []time.Time
@@ -169,9 +173,10 @@ func NewTenantManager(baseDir, baseDomain, adminToken string, spaHandler http.Ha
 		Stripe:         StripeConfigFromEnv(),
 		Mailer:         CloudMailerFromEnv(),
 		PowDifficulty:  DefaultPoWDifficulty,
-		tenants:        map[string]*tenantHandle{},
-		records:        map[string]TenantRecord{},
-		signupHits:     map[string][]time.Time{},
+		tenants:               map[string]*tenantHandle{},
+		records:               map[string]TenantRecord{},
+		processedStripeEvents: map[string]time.Time{},
+		signupHits:            map[string][]time.Time{},
 		adminLoginHits: map[string][]time.Time{},
 		powSecret:      powSecret,
 		powUsed:        map[string]time.Time{},
@@ -653,15 +658,18 @@ func (tm *TenantManager) handleTenantCloudEndpoints(w http.ResponseWriter, r *ht
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/cloud/subscription":
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"mode":             "cloud",
-			"slug":             slug,
-			"plan":             rec.Plan,
-			"status":           rec.EffectiveStatus(now),
-			"days_remaining":   rec.DaysRemaining(now),
-			"trial_expires_at": rec.TrialExpiresAt.Format(time.RFC3339),
-			"paid_until":       rec.PaidUntil.Format(time.RFC3339),
-			"stripe_enabled":   tm.Stripe.Enabled(),
-			"has_customer":     rec.StripeCustomerID != "",
+			"mode":                 "cloud",
+			"slug":                 slug,
+			"plan":                 rec.Plan,
+			"status":               rec.EffectiveStatus(now),
+			"billing_status":       rec.BillingStatus,
+			"cancel_at_period_end": rec.CancelAtPeriodEnd,
+			"days_remaining":       rec.DaysRemaining(now),
+			"trial_expires_at":     rec.TrialExpiresAt.Format(time.RFC3339),
+			"paid_until":           rec.PaidUntil.Format(time.RFC3339),
+			"stripe_enabled":       tm.Stripe.Enabled(),
+			"has_customer":         rec.StripeCustomerID != "",
+			"pricing":              tm.Stripe.PricingInfo(),
 		})
 		return true
 
@@ -734,6 +742,13 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Public Cloud pricing metadata (available on both root domain and tenant subdomains)
+	if r.Method == http.MethodGet && r.URL.Path == "/api/cloud/pricing" {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tm.Stripe.PricingInfo())
+		return
+	}
+
 	slug := tm.extractTenantSlug(r)
 
 	// Control plane endpoints on root domain (or admin token)
@@ -771,7 +786,7 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "/legal/dpa":
 			_, _ = io.WriteString(w, renderLegalPage("Accordo sul Trattamento Dati (DPA)", tm.BaseDomain, "dpa", legalDpaBodyHTML))
 		default:
-			_, _ = io.WriteString(w, strings.ReplaceAll(saasLandingHTML, "{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain)))
+			_, _ = io.WriteString(w, tm.renderLandingHTML())
 		}
 		return
 	}
@@ -1159,6 +1174,19 @@ var saasRegisterHTML string
 
 //go:embed admin.html
 var saasAdminHTML string
+
+func (tm *TenantManager) renderLandingHTML() string {
+	p := tm.Stripe.PricingInfo()
+	repl := strings.NewReplacer(
+		"{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain),
+		"{{PRICE_MONTHLY}}", formatEuroCompactIT(p.MonthlyCents),
+		"{{PRICE_YEARLY}}", formatEuroCompactIT(p.YearlyCents),
+		"{{PRICE_YEARLY_MONTHLY}}", formatEuroCompactIT(p.YearlyMonthlyCents),
+		"{{YEARLY_SAVINGS_PCT}}", strconv.Itoa(p.YearlySavingsPercent),
+		"{{TRIAL_DAYS}}", strconv.Itoa(p.TrialDays),
+	)
+	return repl.Replace(saasLandingHTML)
+}
 
 func (tm *TenantManager) signAdminSession(exp int64) string {
 	mac := hmac.New(sha256.New, []byte(tm.AdminToken))

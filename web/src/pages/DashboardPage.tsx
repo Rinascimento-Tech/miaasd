@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
   Calendar,
+  CheckCircle2,
   ChevronRight,
+  Circle,
   CornerDownLeft,
   Eye,
   EyeOff,
@@ -9,11 +11,13 @@ import {
   Inbox,
   MessageCircle,
   Plus,
+  Sparkles,
   Trash2,
   TrendingUp,
   Wallet,
+  X,
 } from 'lucide-react'
-import { apiFetch, formatDateIT, formatEuro, type DashboardData } from '../lib/api'
+import { apiFetch, formatDateIT, formatEuro, type DashboardData, type OnboardingStatus } from '../lib/api'
 import {
   buildWaMeUrl,
   DEFAULT_WHATSAPP_TEMPLATES,
@@ -59,12 +63,16 @@ function formatTodayIT() {
 
 export function DashboardPage({
   seasonName,
+  canManageOnboarding = true,
   onNavigate,
 }: {
   seasonName?: string
-  onNavigate: (tab: string) => void
+  canManageOnboarding?: boolean
+  onNavigate: (tab: string, subtab?: string) => void
 }) {
   const [data, setData] = useState<DashboardData | null>(null)
+  const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null)
+  const [onboardingBusy, setOnboardingBusy] = useState(false)
   const [waTpl, setWaTpl] = useState<WhatsAppTemplates>(DEFAULT_WHATSAPP_TEMPLATES)
   const [hideMoney, setHideMoney] = useState(false)
   const [notes, setNotes] = useState<QuickNote[]>(() => loadNotes())
@@ -72,8 +80,25 @@ export function DashboardPage({
 
   useEffect(() => {
     apiFetch<DashboardData>('/api/dashboard').then(setData).catch(() => {})
+    apiFetch<OnboardingStatus>('/api/onboarding').then(setOnboarding).catch(() => {})
     fetchWhatsAppTemplates().then(setWaTpl).catch(() => {})
   }, [])
+
+  async function setOnboardingDismissed(dismissed: boolean) {
+    if (!canManageOnboarding) return
+    setOnboardingBusy(true)
+    try {
+      const updated = await apiFetch<OnboardingStatus>('/api/onboarding', {
+        method: 'PUT',
+        body: JSON.stringify({ dismissed }),
+      })
+      setOnboarding(updated)
+    } catch {
+      // ignore error
+    } finally {
+      setOnboardingBusy(false)
+    }
+  }
 
   function persistNotes(next: QuickNote[]) {
     setNotes(next)
@@ -112,12 +137,121 @@ export function DashboardPage({
       {/* Page Heading */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Dashboard</h1>
-        {seasonName && (
-          <span className="text-xs text-slate-500">
-            Stagione sportiva <strong className="text-slate-700">{seasonName}</strong>
-          </span>
-        )}
+        <div className="flex items-center gap-3">
+          {onboarding && onboarding.dismissed && !onboarding.all_completed && canManageOnboarding && (
+            <button
+              type="button"
+              disabled={onboardingBusy}
+              onClick={() => setOnboardingDismissed(false)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition disabled:opacity-50"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Guida configurazione ({onboarding.completed_count}/{onboarding.total_count})
+            </button>
+          )}
+          {seasonName && (
+            <span className="text-xs text-slate-500">
+              Stagione sportiva <strong className="text-slate-700">{seasonName}</strong>
+            </span>
+          )}
+        </div>
       </div>
+
+      {/* Interactive Self-Service Onboarding Checklist */}
+      {onboarding && !onboarding.dismissed && (
+        <div className="bg-white rounded-2xl border border-emerald-200/90 p-5 shadow-2xs space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-emerald-100 text-emerald-700">
+                  <Sparkles className="w-3.5 h-3.5" />
+                </span>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {onboarding.all_completed
+                    ? 'Configurazione completata! La tua società è operativa.'
+                    : 'Guida rapida di configurazione'}
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  {onboarding.completed_count}/{onboarding.total_count} · {onboarding.progress_percent}%
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                {onboarding.all_completed
+                  ? 'Tutti i passaggi principali sono stati completati in autonomia. Puoi chiudere questa guida quando vuoi.'
+                  : 'Completa questi passaggi per mettere subito a regime la segreteria senza supporto tecnico.'}
+              </p>
+            </div>
+            {canManageOnboarding && (
+              <button
+                type="button"
+                disabled={onboardingBusy}
+                onClick={() => setOnboardingDismissed(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition disabled:opacity-50"
+                title="Nascondi guida configurazione"
+              >
+                <X className="w-3.5 h-3.5" />
+                {onboarding.all_completed ? 'Chiudi guida' : 'Nascondi'}
+              </button>
+            )}
+          </div>
+
+          {/* Progress Bar */}
+          <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+              style={{ width: `${onboarding.progress_percent}%` }}
+            />
+          </div>
+
+          {/* Steps Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {onboarding.steps.map((step) => (
+              <div
+                key={step.id}
+                className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 transition ${
+                  step.completed
+                    ? 'bg-emerald-50/40 border-emerald-200/70'
+                    : 'bg-slate-50/70 border-slate-200/80 hover:border-emerald-300 hover:bg-white'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  {step.completed ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <Circle className="w-4 h-4 text-slate-300 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`text-xs font-semibold leading-snug ${
+                        step.completed ? 'text-emerald-900 line-through decoration-emerald-400/70' : 'text-slate-900'
+                      }`}
+                    >
+                      {step.title}
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">{step.description}</p>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 pl-6">
+                  {step.completed ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+                      {step.metric || 'Completato'}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(step.target_tab, step.target_subtab)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-900"
+                    >
+                      {step.action_label}
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Top Status Strip (Golee-style "Stato della società") */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
