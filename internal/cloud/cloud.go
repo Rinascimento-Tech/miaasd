@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +32,25 @@ import (
 
 var validSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$`)
 
-const DefaultSaaSTrialDays = 30
+var reservedSlugs = map[string]bool{
+	"www": true, "relay": true, "admin": true, "api": true, "app": true,
+	"mail": true, "smtp": true, "pop": true, "imap": true, "ftp": true,
+	"cdn": true, "static": true, "assets": true, "docs": true, "help": true,
+	"support": true, "status": true, "billing": true, "checkout": true,
+	"stripe": true, "auth": true, "login": true, "signup": true, "cloud": true,
+	"staging": true, "dev": true, "ns1": true, "ns2": true, "mx": true,
+}
+
+func isValidSignupSlug(slug string) bool {
+	return validSlugRe.MatchString(slug) && !reservedSlugs[slug]
+}
+
+const (
+	DefaultSaaSTrialDays   = 30
+	DefaultPoWDifficulty   = 16
+	MaxSignupsPerIPPerHour = 3
+	MaxSignupsGlobalPerDay = 20
+)
 
 // TenantRecord tracks SaaS subscription & trial metadata per club (persisted in tenants.json).
 type TenantRecord struct {
@@ -83,12 +103,16 @@ type TenantManager struct {
 	AdminToken    string
 	WebhookSecret string
 	Stripe        StripeConfig
+	PowDifficulty int
 
-	mu         sync.RWMutex
-	tenants    map[string]*tenantHandle
-	records    map[string]TenantRecord
-	signupMu   sync.Mutex
-	signupHits map[string][]time.Time
+	mu               sync.RWMutex
+	tenants          map[string]*tenantHandle
+	records          map[string]TenantRecord
+	signupMu         sync.Mutex
+	signupHits       map[string][]time.Time
+	globalSignupHits []time.Time
+	powSecret        []byte
+	powUsed          map[string]time.Time
 }
 
 type tenantHandle struct {
@@ -102,6 +126,10 @@ func NewTenantManager(baseDir, baseDomain, adminToken string, spaHandler http.Ha
 	if err := os.MkdirAll(filepath.Join(baseDir, "tenants"), 0o755); err != nil {
 		return nil, err
 	}
+	powSecret := make([]byte, 32)
+	if _, err := rand.Read(powSecret); err != nil {
+		return nil, err
+	}
 	tm := &TenantManager{
 		BaseDir:       baseDir,
 		BaseDomain:    strings.ToLower(strings.TrimSpace(baseDomain)),
@@ -109,9 +137,12 @@ func NewTenantManager(baseDir, baseDomain, adminToken string, spaHandler http.Ha
 		AdminToken:    adminToken,
 		WebhookSecret: os.Getenv("CLOUD_WEBHOOK_SECRET"),
 		Stripe:        StripeConfigFromEnv(),
+		PowDifficulty: DefaultPoWDifficulty,
 		tenants:       map[string]*tenantHandle{},
 		records:       map[string]TenantRecord{},
 		signupHits:    map[string][]time.Time{},
+		powSecret:     powSecret,
+		powUsed:       map[string]time.Time{},
 	}
 	tm.loadRecords()
 	return tm, nil
@@ -328,10 +359,14 @@ func (tm *TenantManager) ImportBackup(slug string, filename string, data []byte)
 }
 
 func clientIPFromRequest(r *http.Request) string {
+	// Behind Caddy, the real client IP is appended as the rightmost entry in X-Forwarded-For.
+	// Reading the rightmost entry prevents clients from spoofing the leftmost entry.
 	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
-			return ip
+		for i := len(parts) - 1; i >= 0; i-- {
+			if ip := strings.TrimSpace(parts[i]); ip != "" {
+				return ip
+			}
 		}
 	}
 	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
@@ -343,12 +378,122 @@ func clientIPFromRequest(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+type powChallenge struct {
+	Salt       string `json:"salt"`
+	Expires    int64  `json:"expires"`
+	Difficulty int    `json:"difficulty"`
+	Sig        string `json:"sig"`
+}
+
+type powSubmission struct {
+	Salt       string `json:"salt"`
+	Expires    int64  `json:"expires"`
+	Difficulty int    `json:"difficulty"`
+	Sig        string `json:"sig"`
+	Nonce      uint64 `json:"nonce"`
+}
+
+func (tm *TenantManager) signPoW(salt string, expires int64, difficulty int) string {
+	mac := hmac.New(sha256.New, tm.powSecret)
+	mac.Write([]byte(fmt.Sprintf("%s|%d|%d", salt, expires, difficulty)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (tm *TenantManager) issuePoWChallenge() (powChallenge, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return powChallenge{}, err
+	}
+	diff := tm.PowDifficulty
+	if diff <= 0 {
+		diff = DefaultPoWDifficulty
+	}
+	salt := hex.EncodeToString(raw)
+	exp := time.Now().UTC().Add(5 * time.Minute).Unix()
+	return powChallenge{
+		Salt:       salt,
+		Expires:    exp,
+		Difficulty: diff,
+		Sig:        tm.signPoW(salt, exp, diff),
+	}, nil
+}
+
+func hasLeadingZeroBits(sum [32]byte, bits int) bool {
+	fullBytes := bits / 8
+	remBits := bits % 8
+	for i := 0; i < fullBytes; i++ {
+		if sum[i] != 0 {
+			return false
+		}
+	}
+	if remBits > 0 {
+		mask := byte(0xff << (8 - remBits))
+		if sum[fullBytes]&mask != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (tm *TenantManager) verifyPoWChallenge(sub powSubmission) error {
+	now := time.Now().UTC()
+	if sub.Salt == "" || sub.Sig == "" {
+		return fmt.Errorf("Verifica anti-bot mancante, ricarica la pagina e riprova")
+	}
+	if sub.Expires < now.Unix() || sub.Expires > now.Add(10*time.Minute).Unix() {
+		return fmt.Errorf("Verifica anti-bot scaduta, riprova")
+	}
+	minDiff := tm.PowDifficulty
+	if minDiff <= 0 {
+		minDiff = DefaultPoWDifficulty
+	}
+	if sub.Difficulty < minDiff || sub.Difficulty > 32 {
+		return fmt.Errorf("Verifica anti-bot non valida")
+	}
+	expectedSig := tm.signPoW(sub.Salt, sub.Expires, sub.Difficulty)
+	if !hmac.Equal([]byte(sub.Sig), []byte(expectedSig)) {
+		return fmt.Errorf("Verifica anti-bot non valida")
+	}
+	sum := sha256.Sum256([]byte(sub.Salt + ":" + strconv.FormatUint(sub.Nonce, 10)))
+	if !hasLeadingZeroBits(sum, sub.Difficulty) {
+		return fmt.Errorf("Verifica anti-bot fallita, riprova")
+	}
+
+	tm.signupMu.Lock()
+	defer tm.signupMu.Unlock()
+	if len(tm.powUsed) > 5000 {
+		for k, exp := range tm.powUsed {
+			if now.After(exp) {
+				delete(tm.powUsed, k)
+			}
+		}
+	}
+	if _, used := tm.powUsed[sub.Salt]; used {
+		return fmt.Errorf("Verifica anti-bot già utilizzata, riprova")
+	}
+	tm.powUsed[sub.Salt] = time.Unix(sub.Expires, 0).UTC()
+	return nil
+}
+
 func (tm *TenantManager) allowSignup(r *http.Request) bool {
 	ip := clientIPFromRequest(r)
 	now := time.Now().UTC()
 	cutoff := now.Add(-time.Hour)
+	dayCutoff := now.Add(-24 * time.Hour)
 	tm.signupMu.Lock()
 	defer tm.signupMu.Unlock()
+
+	keptGlobal := tm.globalSignupHits[:0]
+	for _, ts := range tm.globalSignupHits {
+		if ts.After(dayCutoff) {
+			keptGlobal = append(keptGlobal, ts)
+		}
+	}
+	tm.globalSignupHits = keptGlobal
+	if len(keptGlobal) >= MaxSignupsGlobalPerDay {
+		return false
+	}
+
 	if len(tm.signupHits) > 5000 {
 		for k, hits := range tm.signupHits {
 			kept := hits[:0]
@@ -370,11 +515,12 @@ func (tm *TenantManager) allowSignup(r *http.Request) bool {
 			kept = append(kept, ts)
 		}
 	}
-	if len(kept) >= 10 {
+	if len(kept) >= MaxSignupsPerIPPerHour {
 		tm.signupHits[ip] = kept
 		return false
 	}
 	tm.signupHits[ip] = append(kept, now)
+	tm.globalSignupHits = append(tm.globalSignupHits, now)
 	return true
 }
 
@@ -590,6 +736,18 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
+	// Public anti-bot PoW challenge for self-service SaaS signup
+	if r.Method == http.MethodGet && r.URL.Path == "/api/cloud/challenge" {
+		ch, err := tm.issuePoWChallenge()
+		if err != nil {
+			http.Error(w, `{"error":"Impossibile generare la verifica anti-bot"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(ch)
+		return
+	}
+
 	// Public self-service SaaS signup (30-day free trial, no credit card)
 	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/signup" {
 		if !tm.allowSignup(r) {
@@ -597,24 +755,45 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		var req struct {
-			Slug       string `json:"slug"`
-			ClubName   string `json:"club_name"`
-			OwnerEmail string `json:"owner_email"`
+			Slug       string        `json:"slug"`
+			ClubName   string        `json:"club_name"`
+			OwnerEmail string        `json:"owner_email"`
+			Website    string        `json:"website"`
+			Challenge  powSubmission `json:"challenge"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
 			http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
 			return
 		}
+		// Honeypot: hidden field must remain empty
+		if strings.TrimSpace(req.Website) != "" {
+			http.Error(w, `{"error":"Richiesta non valida"}`, http.StatusBadRequest)
+			return
+		}
+		if err := tm.verifyPoWChallenge(req.Challenge); err != nil {
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+			return
+		}
+		clubName := strings.TrimSpace(req.ClubName)
+		if len(clubName) < 2 || len(clubName) > 120 {
+			http.Error(w, `{"error":"Inserisci il nome della società (2-120 caratteri)"}`, http.StatusBadRequest)
+			return
+		}
+		ownerEmail := strings.ToLower(strings.TrimSpace(req.OwnerEmail))
+		if !strings.Contains(ownerEmail, "@") || !strings.Contains(ownerEmail, ".") || len(ownerEmail) > 200 {
+			http.Error(w, `{"error":"Inserisci un indirizzo email valido"}`, http.StatusBadRequest)
+			return
+		}
 		slug := strings.ToLower(strings.TrimSpace(req.Slug))
-		if !validSlugRe.MatchString(slug) || slug == "www" || slug == "relay" {
-			http.Error(w, `{"error":"Sottodominio non valido (usa 3-40 caratteri: lettere minuscole, numeri e trattini)"}`, http.StatusBadRequest)
+		if !isValidSignupSlug(slug) {
+			http.Error(w, `{"error":"Sottodominio non valido o riservato (usa 3-40 caratteri: lettere minuscole, numeri e trattini)"}`, http.StatusBadRequest)
 			return
 		}
 		now := time.Now().UTC()
 		rec := TenantRecord{
 			Slug:           slug,
-			ClubName:       strings.TrimSpace(req.ClubName),
-			OwnerEmail:     strings.ToLower(strings.TrimSpace(req.OwnerEmail)),
+			ClubName:       clubName,
+			OwnerEmail:     ownerEmail,
 			Plan:           "saas_trial",
 			CreatedAt:      now,
 			TrialExpiresAt: now.AddDate(0, 0, DefaultSaaSTrialDays),

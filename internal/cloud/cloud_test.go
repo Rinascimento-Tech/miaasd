@@ -12,17 +12,47 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/Rinascimento-Tech/miaasd/internal/db"
 )
 
+func solveTestPoW(t *testing.T, tm *TenantManager) powSubmission {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/cloud/challenge", nil)
+	rec := httptest.NewRecorder()
+	tm.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("challenge = %d: %s", rec.Code, rec.Body.String())
+	}
+	var ch powChallenge
+	if err := json.Unmarshal(rec.Body.Bytes(), &ch); err != nil {
+		t.Fatalf("decode challenge: %v", err)
+	}
+	for nonce := uint64(0); nonce < 1_000_000; nonce++ {
+		sum := sha256.Sum256([]byte(ch.Salt + ":" + strconv.FormatUint(nonce, 10)))
+		if hasLeadingZeroBits(sum, ch.Difficulty) {
+			return powSubmission{
+				Salt:       ch.Salt,
+				Expires:    ch.Expires,
+				Difficulty: ch.Difficulty,
+				Sig:        ch.Sig,
+				Nonce:      nonce,
+			}
+		}
+	}
+	t.Fatalf("failed to solve test PoW")
+	return powSubmission{}
+}
+
 func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	tm, err := NewTenantManager(t.TempDir(), "miaasd.org", "admin-tok", nil)
 	if err != nil {
 		t.Fatalf("NewTenantManager: %v", err)
 	}
+	tm.PowDifficulty = 8
 
 	// Provision tenant "club-a"
 	req := httptest.NewRequest(http.MethodPost, "/api/cloud/tenants", bytes.NewBufferString(`{"slug":"club-a"}`))
@@ -83,8 +113,15 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 		t.Fatalf("expected imported tenant to have needs_setup=false")
 	}
 
-	// Self-service SaaS signup (30-day trial without admin token)
-	signupReq := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewBufferString(`{"club_name":"ASD Nuova","slug":"asd-nuova","owner_email":"info@nuova.it"}`))
+	// Self-service SaaS signup (30-day trial without admin token, with solved PoW)
+	pow := solveTestPoW(t, tm)
+	signupPayload, _ := json.Marshal(map[string]any{
+		"club_name":   "ASD Nuova",
+		"slug":        "asd-nuova",
+		"owner_email": "info@nuova.it",
+		"challenge":   pow,
+	})
+	signupReq := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(signupPayload))
 	signupRec := httptest.NewRecorder()
 	tm.ServeHTTP(signupRec, signupReq)
 	if signupRec.Code != http.StatusCreated {
@@ -217,5 +254,90 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	}
 	if bytes.Contains([]byte(landBody), []byte("{{BASE_DOMAIN}}")) {
 		t.Fatalf("landing page contains unreplaced template placeholder")
+	}
+}
+
+func TestCloudSignupAntiBot(t *testing.T) {
+	tm, err := NewTenantManager(t.TempDir(), "miaasd.org", "admin-tok", nil)
+	if err != nil {
+		t.Fatalf("NewTenantManager: %v", err)
+	}
+	tm.PowDifficulty = 8
+
+	// 1. Missing PoW rejected
+	req := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewBufferString(`{"club_name":"Bot Club","slug":"bot-club","owner_email":"bot@example.com"}`))
+	req.Header.Set("X-Forwarded-For", "198.51.100.1")
+	rec := httptest.NewRecorder()
+	tm.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing PoW = %d, want 400", rec.Code)
+	}
+
+	// 2. Honeypot filled rejected even with valid PoW
+	pow := solveTestPoW(t, tm)
+	hpBody, _ := json.Marshal(map[string]any{
+		"club_name":   "Bot Club",
+		"slug":        "bot-hp",
+		"owner_email": "bot@example.com",
+		"website":     "https://spam.example",
+		"challenge":   pow,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(hpBody))
+	req.Header.Set("X-Forwarded-For", "198.51.100.2")
+	rec = httptest.NewRecorder()
+	tm.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("honeypot = %d, want 400", rec.Code)
+	}
+
+	// 3. Reserved slug rejected
+	resBody, _ := json.Marshal(map[string]any{
+		"club_name":   "Admin Club",
+		"slug":        "admin",
+		"owner_email": "admin@example.com",
+		"challenge":   pow,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(resBody))
+	req.Header.Set("X-Forwarded-For", "198.51.100.3")
+	rec = httptest.NewRecorder()
+	tm.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("reserved slug = %d, want 400", rec.Code)
+	}
+
+	// 4. Replaying the same PoW salt is rejected
+	replayBody, _ := json.Marshal(map[string]any{
+		"club_name":   "Replay Club",
+		"slug":        "replay-club",
+		"owner_email": "replay@example.com",
+		"challenge":   pow,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(replayBody))
+	req.Header.Set("X-Forwarded-For", "198.51.100.4")
+	rec = httptest.NewRecorder()
+	tm.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("replayed PoW = %d, want 400", rec.Code)
+	}
+
+	// 5. X-Forwarded-For leftmost spoofing cannot bypass per-IP limit (3/hour)
+	for i := 0; i < 4; i++ {
+		p := solveTestPoW(t, tm)
+		body, _ := json.Marshal(map[string]any{
+			"club_name":   fmt.Sprintf("Club %d", i),
+			"slug":        fmt.Sprintf("club-xff-%d", i),
+			"owner_email": fmt.Sprintf("club%d@example.com", i),
+			"challenge":   p,
+		})
+		r := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(body))
+		r.Header.Set("X-Forwarded-For", fmt.Sprintf("10.0.0.%d, 198.51.100.99", i+1))
+		w := httptest.NewRecorder()
+		tm.ServeHTTP(w, r)
+		if i < 3 && w.Code != http.StatusCreated {
+			t.Fatalf("signup %d = %d, want 201: %s", i, w.Code, w.Body.String())
+		}
+		if i == 3 && w.Code != http.StatusTooManyRequests {
+			t.Fatalf("4th spoofed XFF signup = %d, want 429", w.Code)
+		}
 	}
 }

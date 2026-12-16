@@ -471,6 +471,11 @@
               <label for="email">Email della segreteria</label>
               <input required type="email" id="email" name="email" placeholder="segreteria@tuaasd.it" autocomplete="email">
 
+              <div aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none">
+                <label for="website">Sito web</label>
+                <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+              </div>
+
               <button class="btn btn-primary" type="submit" id="submit-btn">Crea spazio su .{{BASE_DOMAIN}}</button>
             </form>
             <div id="msg" class="msg" role="status" aria-live="polite"></div>
@@ -528,9 +533,43 @@
       const clubInput = document.getElementById("club");
       const slugInput = document.getElementById("slug");
       const emailInput = document.getElementById("email");
+      const websiteInput = document.getElementById("website");
       const preview = document.getElementById("slug-preview");
       const btn = document.getElementById("submit-btn");
       const msg = document.getElementById("msg");
+
+      function hasLeadingZeroBits(bytes, bits) {
+        const full = bits >> 3;
+        const rem = bits & 7;
+        for (let i = 0; i < full; i++) {
+          if (bytes[i] !== 0) return false;
+        }
+        if (rem > 0) {
+          const mask = (0xff << (8 - rem)) & 0xff;
+          if ((bytes[full] & mask) !== 0) return false;
+        }
+        return true;
+      }
+
+      async function solveChallenge(ch) {
+        const enc = new TextEncoder();
+        for (let nonce = 0; nonce < 5000000; nonce++) {
+          const buf = await crypto.subtle.digest("SHA-256", enc.encode(ch.salt + ":" + nonce));
+          if (hasLeadingZeroBits(new Uint8Array(buf), ch.difficulty)) {
+            return {
+              salt: ch.salt,
+              expires: ch.expires,
+              difficulty: ch.difficulty,
+              sig: ch.sig,
+              nonce: nonce
+            };
+          }
+          if ((nonce & 2047) === 2047) {
+            await new Promise(function (res) { setTimeout(res, 0); });
+          }
+        }
+        throw new Error("Timeout verifica anti-bot");
+      }
 
       let slugTouched = false;
       function normalizeSlug(v) {
@@ -566,16 +605,26 @@
         msg.className = "msg";
         btn.disabled = true;
         const oldLabel = btn.textContent;
-        btn.textContent = "Creazione in corso...";
+        btn.textContent = "Verifica anti-bot in corso...";
 
         try {
+          const chRes = await fetch("/api/cloud/challenge", { cache: "no-store" });
+          const ch = await chRes.json().catch(function () { return null; });
+          if (!chRes.ok || !ch || !ch.salt) {
+            throw new Error((ch && ch.error) || "Impossibile avviare la verifica anti-bot");
+          }
+          const solved = await solveChallenge(ch);
+          btn.textContent = "Creazione in corso...";
+
           const r = await fetch("/api/cloud/signup", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               club_name: clubInput.value.trim(),
               slug: slug,
-              owner_email: emailInput.value.trim()
+              owner_email: emailInput.value.trim(),
+              website: websiteInput ? websiteInput.value : "",
+              challenge: solved
             })
           });
           const d = await r.json().catch(function () { return {}; });
