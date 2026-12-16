@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -552,7 +553,7 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if slug == "" {
 		// Root domain SaaS landing & self-service 30-day trial signup page
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, saasSignupHTML, html.EscapeString(tm.BaseDomain))
+		_, _ = io.WriteString(w, strings.ReplaceAll(saasLandingHTML, "{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain)))
 		return
 	}
 
@@ -812,25 +813,5 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-const saasSignupHTML = `<!doctype html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MiaASD Cloud — Crea la tua ASD in 30 secondi</title>
-<style>body{font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}
-.card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;max-width:420px;width:100%%;box-shadow:0 1px 3px rgba(0,0,0,.05)}
-h1{font-size:22px;margin:0 0 6px}p{font-size:14px;color:#475569;margin:0 0 20px}
-input,button{width:100%%;box-sizing:border-box;padding:10px 12px;border-radius:8px;font-size:14px;margin-bottom:12px}
-input{border:1px solid #cbd5e1}button{background:#059669;color:#fff;border:0;font-weight:600;cursor:pointer}
-.msg{font-size:13px;padding:10px;border-radius:8px;display:none}</style></head>
-<body><div class="card"><h1>MiaASD Cloud (SaaS)</h1>
-<p>Prova gratuita 30 giorni senza carta di credito. Backup scaricabile in 1 click, zero lock-in.</p>
-<form id="f"><input required id="club" placeholder="Nome della tua ASD/SSD">
-<input required id="slug" placeholder="Sottodominio (es. volley-firenze)" pattern="[a-z0-9-]{3,40}">
-<input required type="email" id="email" placeholder="Email segreteria">
-<button type="submit">Crea spazio Cloud (.%s)</button></form>
-<div id="msg" class="msg"></div></div>
-<script>document.getElementById('f').onsubmit=async e=>{e.preventDefault();const m=document.getElementById('msg');
-const r=await fetch('/api/cloud/signup',{method:'POST',headers:{'Content-Type':'application/json'},
-body:JSON.stringify({club_name:club.value,slug:slug.value.toLowerCase(),owner_email:email.value})});
-const d=await r.json();m.style.display='block';
-if(r.ok){m.style.background='#ecfdf5';m.style.color='#065f46';m.textContent='Pronto! Apri ';const a=document.createElement('a');a.href=d.url;a.textContent=d.url;m.appendChild(a);}
-else{m.style.background='#fef2f2';m.style.color='#991b1b';m.textContent=d.error||'Errore';}}</script></body></html>`
+//go:embed landing.html
+var saasLandingHTML string

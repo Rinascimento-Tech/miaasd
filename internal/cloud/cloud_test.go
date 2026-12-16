@@ -202,4 +202,20 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	if evicted := tm.EvictIdle(0); evicted == 0 {
 		t.Fatalf("expected at least 1 evicted idle tenant")
 	}
+
+	// Root domain serves promotional landing page with base domain injected
+	landReq := httptest.NewRequest(http.MethodGet, "http://miaasd.org/", nil)
+	landReq.Host = "miaasd.org"
+	landRec := httptest.NewRecorder()
+	tm.ServeHTTP(landRec, landReq)
+	if landRec.Code != http.StatusOK {
+		t.Fatalf("root landing = %d", landRec.Code)
+	}
+	landBody := landRec.Body.String()
+	if !bytes.Contains([]byte(landBody), []byte("miaasd.org")) || !bytes.Contains([]byte(landBody), []byte("/api/cloud/signup")) {
+		t.Fatalf("landing page missing expected domain or signup endpoint")
+	}
+	if bytes.Contains([]byte(landBody), []byte("{{BASE_DOMAIN}}")) {
+		t.Fatalf("landing page contains unreplaced template placeholder")
+	}
 }
