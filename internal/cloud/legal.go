@@ -123,7 +123,8 @@ const legalPrivacyBodyHTML = `
 <ul>
   <li><strong>Hetzner Online GmbH</strong> (Germania, Unione Europea) — hosting VPS e conservazione dei database isolati su server situati nello Spazio Economico Europeo (SEE).</li>
   <li><strong>Cloudflare, Inc.</strong> — utilizzato esclusivamente per la risoluzione DNS autoritativa (modalità Solo DNS, senza proxy né transito del traffico applicativo).</li>
-  <li><strong>Provider SMTP transazionale UE</strong> (ove attivato per l'invio di notifiche tecniche di approvazione/servizio) e <strong>Stripe Payments Europe Ltd</strong> (Irlanda/UE, ove vengano attivati piani a pagamento).</li>
+  <li><strong>Brevo (Sendinblue SAS)</strong> (Francia, Unione Europea) — invio email transazionali e notifiche tecniche di servizio (richieste di accesso, approvazioni, promemoria).</li>
+  <li><strong>Stripe Payments Europe Ltd</strong> (Irlanda/UE, ove vengano attivati piani a pagamento).</li>
 </ul>
 <p>I dati applicativi e i database delle associazioni risiedono stabilmente in Unione Europea.</p>
 
@@ -220,9 +221,9 @@ const legalDpaBodyHTML = `
       <td>Germania / Unione Europea (SEE)</td>
     </tr>
     <tr>
-      <td><strong>Provider SMTP transazionale UE</strong> <em>(se attivato)</em></td>
-      <td>Invio email di servizio / promemoria</td>
-      <td>Unione Europea (SEE)</td>
+      <td><strong>Brevo (Sendinblue SAS)</strong></td>
+      <td>Invio email transazionali di servizio e promemoria (SMTP)</td>
+      <td>Francia / Unione Europea (SEE)</td>
     </tr>
     <tr>
       <td><strong>Stripe Payments Europe Ltd</strong> <em>(se attivato)</em></td>
