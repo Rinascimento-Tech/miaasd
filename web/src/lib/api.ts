@@ -276,19 +276,59 @@ export interface UserInvite {
   invite_url: string
 }
 
+export interface ImportPreset {
+  id: string
+  name: string
+  category: string
+  description: string
+  supported_formats: string[]
+  entities: string[]
+  export_steps: string[]
+  export_tips?: string
+  helper_script_title?: string
+  helper_script?: string
+}
+
+export interface ImportDryRun {
+  athletes_create: number
+  athletes_update: number
+  athletes_skip: number
+  groups_create: number
+  medical_certs_create: number
+  orders_create: number
+  transactions_create: number
+  libro_soci_create: number
+}
+
 export interface ImportPreview {
   filename: string
   headers: string[]
   sample_rows: string[][]
   total_rows: number
   suggested_mapping: Record<string, string>
+  preset_id: string
+  preset_name: string
+  auto_detected: boolean
+  confidence: number
+  sheets: { name: string; headers: string[]; rows: number }[]
+  warnings: string[]
+  errors: { row: number; sheet?: string; message: string }[]
+  dry_run: ImportDryRun
 }
 
 export interface ImportResult {
   created: number
   updated: number
   skipped: number
-  errors: { row: number; message: string }[]
+  groups_created: number
+  medical_certs_created: number
+  orders_created: number
+  transactions_created: number
+  libro_soci_created: number
+  preset_id: string
+  preset_name: string
+  warnings: string[]
+  errors: { row: number; sheet?: string; message: string }[]
 }
 
 export interface CloudSubscription {

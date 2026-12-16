@@ -1,0 +1,3 @@
+ID Utente Sportclubby;Nome utente;Cognome utente;Codice Fiscale;Data di nascita;Email utente;Telefono utente;Indirizzo;CAP;Città;Certificato medico scadenza;Tipo certificato;Corsi iscritti;Abbonamento attivo;Prezzo abbonamento;Stato abbonamento;Data acquisto;Metodo di pagamento;Numero ricevuta
+SCB-501;Chiara;Moretti;MRMCHR94M52F205L;12/08/1994;chiara.moretti@example.test;3471112233;Via Mazzini 21;50132;Firenze;20/02/2027;Non agonistico;Padel Intermedio, Pilates;Abbonamento Trimestrale Padel;180,00;Pagato;01/09/2026;Carta/POS;SCB-2026-88
+SCB-502;Davide;Gallo;GLLDVD90C05F205T;05/03/1990;davide.gallo@example.test;3474445566;Viale Europa 44;50126;Firenze;10/01/2027;Agonistico;Tennis Agonistico;Pacchetto 10 Lezioni Tennis;250,00;Pagato;03/09/2026;Satispay;SCB-2026-89

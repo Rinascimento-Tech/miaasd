@@ -1,6 +1,7 @@
 package tabular
 
 import (
+	"archive/zip"
 	"bytes"
 	"testing"
 )
@@ -30,6 +31,69 @@ func TestXLSXRoundTripAndDateNormalization(t *testing.T) {
 	}
 	if got := NormalizeDate("45658"); got != "2025-01-01" {
 		t.Fatalf("NormalizeDate excel serial = %q", got)
+	}
+	if got := NormalizeDate("2026-09-01T14:30:00Z"); got != "2026-09-01" {
+		t.Fatalf("NormalizeDate iso timestamp = %q", got)
+	}
+}
+
+func TestMultiSheetXLSXAndZIPBundle(t *testing.T) {
+	var xlsxBuf bytes.Buffer
+	err := WriteMultiSheetXLSX(&xlsxBuf, []Sheet{
+		{Name: "Atleti", Headers: []string{"Nome", "Cognome"}, Rows: [][]string{{"Luca", "Verdi"}}},
+		{Name: "Quote", Headers: []string{"CF", "Importo"}, Rows: [][]string{{"VRDLCU10A01F205X", "150,00"}}},
+	})
+	if err != nil {
+		t.Fatalf("WriteMultiSheetXLSX: %v", err)
+	}
+	sheets, err := ParseWorkbook("export.xlsx", xlsxBuf.Bytes())
+	if err != nil {
+		t.Fatalf("ParseWorkbook xlsx: %v", err)
+	}
+	if len(sheets) != 2 || sheets[0].Name != "Atleti" || sheets[1].Name != "Quote" {
+		t.Fatalf("unexpected sheets: %+v", sheets)
+	}
+
+	// ZIP bundle of two CSVs
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	f1, _ := zw.Create("anagrafica.csv")
+	_, _ = f1.Write([]byte("Nome;Cognome\nAnna;Neri\n"))
+	f2, _ := zw.Create("visite.csv")
+	_, _ = f2.Write([]byte("CF;Scadenza\nNRANNA12C55F205K;31/12/2026\n"))
+	_ = zw.Close()
+
+	zSheets, err := ParseWorkbook("bundle.zip", zipBuf.Bytes())
+	if err != nil {
+		t.Fatalf("ParseWorkbook zip: %v", err)
+	}
+	if len(zSheets) != 2 || zSheets[0].Name != "anagrafica" || zSheets[1].Name != "visite" {
+		t.Fatalf("unexpected zip sheets: %+v", zSheets)
+	}
+}
+
+func TestParseEuroCentsAndCFBirthDate(t *testing.T) {
+	cases := map[string]int{
+		"120":        12000,
+		"120,50":     12050,
+		"€ 1.250,75": 125075,
+		"99.90 EUR":  9990,
+		"1,200.50":   120050,
+		"":           0,
+	}
+	for in, want := range cases {
+		if got := ParseEuroCents(in); got != want {
+			t.Errorf("ParseEuroCents(%q) = %d, want %d", in, got, want)
+		}
+	}
+
+	// Male: 1985-04-12 -> 85D12
+	if got := ExtractBirthDateFromCF("RSSMRA85D12F205Z"); got != "1985-04-12" {
+		t.Errorf("ExtractBirthDateFromCF male = %q", got)
+	}
+	// Female: 2012-03-15 -> 12C55 (15+40)
+	if got := ExtractBirthDateFromCF("BNCGLI12C55F205X"); got != "2012-03-15" {
+		t.Errorf("ExtractBirthDateFromCF female = %q", got)
 	}
 }
 

@@ -7,19 +7,135 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// ParseFile parses a .csv or .xlsx file into headers and data rows.
+// Sheet represents a single parsed table (from a CSV, an XLSX worksheet, or an entry in a ZIP bundle).
+type Sheet struct {
+	Name    string
+	Headers []string
+	Rows    [][]string
+}
+
+// ParseFile parses a .csv, .xlsx, or .zip file and returns the first sheet's headers and data rows.
 func ParseFile(filename string, data []byte) ([]string, [][]string, error) {
-	ext := strings.ToLower(filepath.Ext(filename))
-	if ext == ".xlsx" || (len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4) {
-		return parseXLSX(data)
+	sheets, err := ParseWorkbook(filename, data)
+	if err != nil {
+		return nil, nil, err
 	}
-	return parseCSV(data)
+	if len(sheets) == 0 {
+		return nil, nil, fmt.Errorf("file vuoto")
+	}
+	return sheets[0].Headers, sheets[0].Rows, nil
+}
+
+// ParseWorkbook parses a .csv, multi-sheet .xlsx, or multi-file .zip archive into one or more sheets.
+func ParseWorkbook(filename string, data []byte) ([]Sheet, error) {
+	ext := strings.ToLower(filepath.Ext(filename))
+	isZipMagic := len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && data[2] == 3 && data[3] == 4
+	if ext == ".xlsx" {
+		return parseXLSXSheets(data)
+	}
+	if ext == ".zip" {
+		return parseZIPBundle(data)
+	}
+	if isZipMagic {
+		// Detect whether it's an XLSX workbook or a generic ZIP bundle of CSV/XLSX files.
+		if sheets, err := parseXLSXSheets(data); err == nil {
+			return sheets, nil
+		}
+		return parseZIPBundle(data)
+	}
+	headers, rows, err := parseCSV(data)
+	if err != nil {
+		return nil, err
+	}
+	base := strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
+	if base == "" {
+		base = "Dati"
+	}
+	return []Sheet{{Name: base, Headers: headers, Rows: rows}}, nil
+}
+
+const (
+	maxZIPFiles       = 25
+	maxXLSXParts      = 200
+	maxXLSXCols       = 512
+	maxZIPUnpackedSum = 25 << 20 // 25 MiB guard against zip bombs
+)
+
+func parseZIPBundle(data []byte) ([]Sheet, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("open zip: %w", err)
+	}
+	var sheets []Sheet
+	var totalRead int64
+	count := 0
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		if strings.HasPrefix(base, ".") || strings.HasPrefix(f.Name, "__MACOSX/") {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(base))
+		if ext != ".csv" && ext != ".xlsx" {
+			continue
+		}
+		count++
+		if count > maxZIPFiles {
+			break
+		}
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		remaining := maxZIPUnpackedSum - totalRead
+		if remaining <= 0 {
+			rc.Close()
+			break
+		}
+		entryData, err := io.ReadAll(io.LimitReader(rc, remaining+1))
+		rc.Close()
+		if err != nil || int64(len(entryData)) > remaining {
+			continue
+		}
+		totalRead += int64(len(entryData))
+
+		// Dispatch strictly by extension (no recursive ZIP parsing).
+		var subSheets []Sheet
+		if ext == ".xlsx" {
+			subSheets, err = parseXLSXSheetsBudget(entryData, maxZIPUnpackedSum-totalRead)
+		} else {
+			h, r, perr := parseCSV(entryData)
+			if perr == nil {
+				subSheets = []Sheet{{Name: strings.TrimSuffix(base, filepath.Ext(base)), Headers: h, Rows: r}}
+			} else {
+				err = perr
+			}
+		}
+		if err != nil {
+			continue
+		}
+		for _, sh := range subSheets {
+			if len(subSheets) == 1 {
+				sh.Name = strings.TrimSuffix(base, filepath.Ext(base))
+			} else {
+				sh.Name = strings.TrimSuffix(base, filepath.Ext(base)) + " / " + sh.Name
+			}
+			sheets = append(sheets, sh)
+		}
+	}
+	if len(sheets) == 0 {
+		return nil, fmt.Errorf("nessun file CSV o XLSX valido trovato nell'archivio ZIP")
+	}
+	return sheets, nil
 }
 
 func parseCSV(data []byte) ([]string, [][]string, error) {
@@ -48,15 +164,28 @@ func parseCSV(data []byte) ([]string, [][]string, error) {
 }
 
 func splitHeadersAndRows(all [][]string) ([]string, [][]string, error) {
-	if len(all) == 0 {
+	// Skip leading completely empty rows before selecting headers.
+	headerRowIdx := -1
+	for i, row := range all {
+		for _, cell := range row {
+			if strings.TrimSpace(cell) != "" {
+				headerRowIdx = i
+				break
+			}
+		}
+		if headerRowIdx >= 0 {
+			break
+		}
+	}
+	if headerRowIdx < 0 {
 		return nil, nil, fmt.Errorf("file vuoto")
 	}
-	headers := make([]string, len(all[0]))
-	for i, h := range all[0] {
+	headers := make([]string, len(all[headerRowIdx]))
+	for i, h := range all[headerRowIdx] {
 		headers[i] = strings.TrimSpace(h)
 	}
 	var rows [][]string
-	for _, row := range all[1:] {
+	for _, row := range all[headerRowIdx+1:] {
 		empty := true
 		cleaned := make([]string, len(headers))
 		for i := range headers {
@@ -111,68 +240,183 @@ func colLettersToIndex(ref string) int {
 		} else {
 			break
 		}
+		if idx > maxXLSXCols {
+			return -2
+		}
 	}
 	return idx - 1
 }
 
-func parseXLSX(data []byte) ([]string, [][]string, error) {
+type xlsxWorkbook struct {
+	Sheets []struct {
+		Name string `xml:"name,attr"`
+		RID  string `xml:"http://schemas.openxmlformats.org/officeDocument/2006/relationships id,attr"`
+		ID   string `xml:"id,attr"`
+	} `xml:"sheets>sheet"`
+}
+
+type xlsxRelationships struct {
+	Rels []struct {
+		ID     string `xml:"Id,attr"`
+		Target string `xml:"Target,attr"`
+	} `xml:"Relationship"`
+}
+
+func parseXLSXSheets(data []byte) ([]Sheet, error) {
+	return parseXLSXSheetsBudget(data, maxZIPUnpackedSum)
+}
+
+func parseXLSXSheetsBudget(data []byte, maxBytes int64) ([]Sheet, error) {
+	if maxBytes <= 0 {
+		return nil, fmt.Errorf("file XLSX supera il limite di memoria consentito")
+	}
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, nil, fmt.Errorf("open xlsx: %w", err)
+		return nil, fmt.Errorf("open xlsx: %w", err)
+	}
+
+	files := map[string][]byte{}
+	var totalRead int64
+	partsRead := 0
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		name := strings.ToLower(strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "/"))
+		if !strings.HasSuffix(name, ".xml") && !strings.HasSuffix(name, ".rels") {
+			continue
+		}
+		partsRead++
+		if partsRead > maxXLSXParts {
+			return nil, fmt.Errorf("file XLSX contiene troppi elementi interni")
+		}
+		remaining := maxBytes - totalRead
+		if remaining <= 0 {
+			return nil, fmt.Errorf("file XLSX troppo grande una volta decompresso")
+		}
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(rc, remaining+1))
+		rc.Close()
+		if err != nil || int64(len(b)) > remaining {
+			return nil, fmt.Errorf("file XLSX troppo grande una volta decompresso")
+		}
+		totalRead += int64(len(b))
+		files[name] = b
 	}
 
 	var shared []string
-	var sheetBytes []byte
-
-	for _, f := range zr.File {
-		name := strings.ToLower(f.Name)
-		if name == "xl/sharedstrings.xml" {
-			rc, err := f.Open()
-			if err == nil {
-				b, _ := io.ReadAll(rc)
-				rc.Close()
-				var sst xlsxSharedStrings
-				if xml.Unmarshal(b, &sst) == nil {
-					for _, si := range sst.Items {
-						if si.T != "" || len(si.R) == 0 {
-							shared = append(shared, si.T)
-						} else {
-							var sb strings.Builder
-							for _, run := range si.R {
-								sb.WriteString(run.T)
-							}
-							shared = append(shared, sb.String())
-						}
+	if b, ok := files["xl/sharedstrings.xml"]; ok {
+		var sst xlsxSharedStrings
+		if xml.Unmarshal(b, &sst) == nil {
+			for _, si := range sst.Items {
+				if si.T != "" || len(si.R) == 0 {
+					shared = append(shared, si.T)
+				} else {
+					var sb strings.Builder
+					for _, run := range si.R {
+						sb.WriteString(run.T)
 					}
+					shared = append(shared, sb.String())
 				}
-			}
-		} else if name == "xl/worksheets/sheet1.xml" {
-			rc, err := f.Open()
-			if err == nil {
-				sheetBytes, _ = io.ReadAll(rc)
-				rc.Close()
 			}
 		}
 	}
 
-	if len(sheetBytes) == 0 {
-		return nil, nil, fmt.Errorf("foglio sheet1.xml non trovato nel file XLSX")
+	type sheetRef struct {
+		name string
+		path string
+	}
+	var refs []sheetRef
+
+	relTargets := map[string]string{}
+	if relBytes, ok := files["xl/_rels/workbook.xml.rels"]; ok {
+		var rels xlsxRelationships
+		if xml.Unmarshal(relBytes, &rels) == nil {
+			for _, rel := range rels.Rels {
+				t := strings.ReplaceAll(strings.TrimSpace(rel.Target), "\\", "/")
+				if strings.HasPrefix(t, "/") {
+					t = strings.TrimPrefix(path.Clean(t), "/")
+				} else {
+					t = strings.TrimPrefix(path.Clean("xl/"+t), "/")
+				}
+				relTargets[rel.ID] = strings.ToLower(t)
+			}
+		}
 	}
 
+	if wbBytes, ok := files["xl/workbook.xml"]; ok {
+		var wb xlsxWorkbook
+		if xml.Unmarshal(wbBytes, &wb) == nil {
+			for idx, sh := range wb.Sheets {
+				rid := sh.RID
+				if rid == "" {
+					rid = sh.ID
+				}
+				target := relTargets[rid]
+				if target == "" {
+					target = fmt.Sprintf("xl/worksheets/sheet%d.xml", idx+1)
+				}
+				name := strings.TrimSpace(sh.Name)
+				if name == "" {
+					name = fmt.Sprintf("Foglio%d", idx+1)
+				}
+				refs = append(refs, sheetRef{name: name, path: target})
+			}
+		}
+	}
+
+	if len(refs) == 0 {
+		if _, ok := files["xl/worksheets/sheet1.xml"]; ok {
+			refs = append(refs, sheetRef{name: "Foglio1", path: "xl/worksheets/sheet1.xml"})
+		}
+	}
+
+	var out []Sheet
+	for _, ref := range refs {
+		sheetBytes, ok := files[ref.path]
+		if !ok || len(sheetBytes) == 0 {
+			continue
+		}
+		headers, rows, err := parseXLSXWorksheet(sheetBytes, shared)
+		if err != nil {
+			continue
+		}
+		out = append(out, Sheet{
+			Name:    ref.name,
+			Headers: headers,
+			Rows:    rows,
+		})
+	}
+
+	if len(out) == 0 {
+		return nil, fmt.Errorf("nessun foglio valido trovato nel file XLSX")
+	}
+	return out, nil
+}
+
+func parseXLSXWorksheet(sheetBytes []byte, shared []string) ([]string, [][]string, error) {
 	var ws xlsxWorksheet
 	if err := xml.Unmarshal(sheetBytes, &ws); err != nil {
 		return nil, nil, fmt.Errorf("parse xlsx worksheet: %w", err)
 	}
 
 	var grid [][]string
-	maxCols := 0
 	for _, r := range ws.Rows {
 		rowMap := map[int]string{}
 		rowMax := -1
 		for idx, c := range r.Cells {
 			col := colLettersToIndex(c.Ref)
+			if col == -2 || col >= maxXLSXCols {
+				continue
+			}
 			if col < 0 {
 				col = idx
+				if col >= maxXLSXCols {
+					continue
+				}
 			}
 			var val string
 			switch c.Type {
@@ -197,9 +441,6 @@ func parseXLSX(data []byte) ([]string, [][]string, error) {
 			if col > rowMax {
 				rowMax = col
 			}
-		}
-		if rowMax+1 > maxCols {
-			maxCols = rowMax + 1
 		}
 		row := make([]string, rowMax+1)
 		for k, v := range rowMap {
@@ -251,6 +492,14 @@ func WriteXLSX(w io.Writer, sheetName string, headers []string, rows [][]string)
 	if sheetName == "" {
 		sheetName = "Dati"
 	}
+	return WriteMultiSheetXLSX(w, []Sheet{{Name: sheetName, Headers: headers, Rows: rows}})
+}
+
+// WriteMultiSheetXLSX generates a minimal valid OOXML .xlsx workbook with one or more sheets.
+func WriteMultiSheetXLSX(w io.Writer, sheets []Sheet) error {
+	if len(sheets) == 0 {
+		return fmt.Errorf("nessun foglio da scrivere")
+	}
 	zw := zip.NewWriter(w)
 
 	writePart := func(name, content string) error {
@@ -262,13 +511,17 @@ func WriteXLSX(w io.Writer, sheetName string, headers []string, rows [][]string)
 		return err
 	}
 
-	if err := writePart("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+	var ct strings.Builder
+	ct.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-</Types>`); err != nil {
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`)
+	for i := range sheets {
+		fmt.Fprintf(&ct, "\n  <Override PartName=\"/xl/worksheets/sheet%d.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>", i+1)
+	}
+	ct.WriteString("\n</Types>")
+	if err := writePart("[Content_Types].xml", ct.String()); err != nil {
 		return err
 	}
 
@@ -279,41 +532,55 @@ func WriteXLSX(w io.Writer, sheetName string, headers []string, rows [][]string)
 		return err
 	}
 
-	if err := writePart("xl/workbook.xml", fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+	var wb strings.Builder
+	wb.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets><sheet name="%s" sheetId="1" r:id="rId1"/></sheets>
-</workbook>`, xmlEscape(sheetName))); err != nil {
-		return err
-	}
+  <sheets>`)
+	var rels strings.Builder
+	rels.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`)
 
-	if err := writePart("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-</Relationships>`); err != nil {
-		return err
-	}
-
-	var sheet strings.Builder
-	sheet.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`)
-	sheet.WriteString(`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`)
-
-	writeRow := func(rowNum int, cells []string) {
-		fmt.Fprintf(&sheet, `<row r="%d">`, rowNum)
-		for i, v := range cells {
-			ref := fmt.Sprintf("%s%d", indexToColLetters(i), rowNum)
-			fmt.Fprintf(&sheet, `<c r="%s" t="inlineStr"><is><t>%s</t></is></c>`, ref, xmlEscape(v))
+	for i, sh := range sheets {
+		name := strings.TrimSpace(sh.Name)
+		if name == "" {
+			name = fmt.Sprintf("Foglio%d", i+1)
 		}
-		sheet.WriteString(`</row>`)
+		fmt.Fprintf(&wb, `<sheet name="%s" sheetId="%d" r:id="rId%d"/>`, xmlEscape(name), i+1, i+1)
+		fmt.Fprintf(&rels, `<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>`, i+1, i+1)
 	}
+	wb.WriteString(`</sheets></workbook>`)
+	rels.WriteString(`</Relationships>`)
 
-	writeRow(1, headers)
-	for i, r := range rows {
-		writeRow(i+2, r)
-	}
-	sheet.WriteString(`</sheetData></worksheet>`)
-
-	if err := writePart("xl/worksheets/sheet1.xml", sheet.String()); err != nil {
+	if err := writePart("xl/workbook.xml", wb.String()); err != nil {
 		return err
+	}
+	if err := writePart("xl/_rels/workbook.xml.rels", rels.String()); err != nil {
+		return err
+	}
+
+	for idx, sh := range sheets {
+		var sheet strings.Builder
+		sheet.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`)
+		sheet.WriteString(`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`)
+
+		writeRow := func(rowNum int, cells []string) {
+			fmt.Fprintf(&sheet, `<row r="%d">`, rowNum)
+			for i, v := range cells {
+				ref := fmt.Sprintf("%s%d", indexToColLetters(i), rowNum)
+				fmt.Fprintf(&sheet, `<c r="%s" t="inlineStr"><is><t>%s</t></is></c>`, ref, xmlEscape(v))
+			}
+			sheet.WriteString(`</row>`)
+		}
+
+		writeRow(1, sh.Headers)
+		for i, r := range sh.Rows {
+			writeRow(i+2, r)
+		}
+		sheet.WriteString(`</sheetData></worksheet>`)
+
+		if err := writePart(fmt.Sprintf("xl/worksheets/sheet%d.xml", idx+1), sheet.String()); err != nil {
+			return err
+		}
 	}
 	return zw.Close()
 }
@@ -323,6 +590,12 @@ func NormalizeDate(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
+	}
+	// Strip time suffix from ISO or space-separated timestamps (e.g. "2026-09-01T10:30:00Z" or "01/09/2026 10:30")
+	if len(s) > 10 {
+		if idx := strings.IndexAny(s, "T "); idx >= 8 {
+			s = strings.TrimSpace(s[:idx])
+		}
 	}
 	// Excel serial date (days since 1899-12-30)
 	if f, err := strconv.ParseFloat(s, 64); err == nil && f > 15000 && f < 80000 {
@@ -337,6 +610,8 @@ func NormalizeDate(raw string) string {
 		"2-1-2006",
 		"02.01.2006",
 		"2006/01/02",
+		"02/01/06",
+		"02-01-06",
 	}
 	for _, layout := range layouts {
 		if t, err := time.Parse(layout, s); err == nil {
@@ -344,4 +619,84 @@ func NormalizeDate(raw string) string {
 		}
 	}
 	return ""
+}
+
+// ParseEuroCents parses Italian/international currency strings (e.g. "€ 1.250,50", "120.50", "80") into cents.
+func ParseEuroCents(raw string) int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	s = strings.ReplaceAll(s, "€", "")
+	s = strings.ReplaceAll(s, "EUR", "")
+	s = strings.ReplaceAll(s, "eur", "")
+	s = strings.ReplaceAll(s, " ", "")
+	s = strings.ReplaceAll(s, "\u00a0", "")
+	if s == "" {
+		return 0
+	}
+	hasComma := strings.Contains(s, ",")
+	hasDot := strings.Contains(s, ".")
+	switch {
+	case hasComma && hasDot:
+		if strings.LastIndex(s, ",") > strings.LastIndex(s, ".") {
+			// Italian format: 1.250,50
+			s = strings.ReplaceAll(s, ".", "")
+			s = strings.ReplaceAll(s, ",", ".")
+		} else {
+			// English format: 1,250.50
+			s = strings.ReplaceAll(s, ",", "")
+		}
+	case hasComma:
+		// 120,50 -> 120.50
+		s = strings.ReplaceAll(s, ",", ".")
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || f <= 0 {
+		return 0
+	}
+	return int(f*100 + 0.5)
+}
+
+var cfMonthMap = map[byte]int{
+	'A': 1, 'B': 2, 'C': 3, 'D': 4, 'E': 5, 'H': 6,
+	'L': 7, 'M': 8, 'P': 9, 'R': 10, 'S': 11, 'T': 12,
+}
+
+// ExtractBirthDateFromCF derives YYYY-MM-DD from a valid 16-character Italian Codice Fiscale.
+func ExtractBirthDateFromCF(cf string) string {
+	c := strings.ToUpper(strings.TrimSpace(cf))
+	if len(c) != 16 {
+		return ""
+	}
+	yy, err := strconv.Atoi(c[6:8])
+	if err != nil {
+		return ""
+	}
+	month, ok := cfMonthMap[c[8]]
+	if !ok {
+		return ""
+	}
+	dd, err := strconv.Atoi(c[9:11])
+	if err != nil {
+		return ""
+	}
+	if dd > 40 {
+		dd -= 40
+	}
+	if dd < 1 || dd > 31 {
+		return ""
+	}
+	curYear := time.Now().UTC().Year()
+	curYY := curYear % 100
+	century := 1900
+	if yy <= curYY {
+		century = 2000
+	}
+	year := century + yy
+	t := time.Date(year, time.Month(month), dd, 0, 0, 0, 0, time.UTC)
+	if int(t.Month()) != month || t.Day() != dd {
+		return ""
+	}
+	return t.Format("2006-01-02")
 }

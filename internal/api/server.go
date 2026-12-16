@@ -71,8 +71,12 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("PUT /api/athletes/{id}", s.requireRole(s.handleUpdateAthlete, "admin", "secretary"))
 	mux.Handle("DELETE /api/athletes/{id}", s.requireRole(s.handleDeleteAthlete, "admin", "secretary"))
 	mux.Handle("POST /api/athletes/{id}/medical", s.requireRole(s.handleAddMedicalCert, "admin", "secretary"))
+	mux.Handle("GET /api/athletes/import/presets", s.requireRole(s.handleListImportPresets, "admin", "secretary"))
 	mux.Handle("POST /api/athletes/import/preview", s.requireRole(s.handleImportPreview, "admin", "secretary"))
 	mux.Handle("POST /api/athletes/import/commit", s.requireRole(s.handleImportCommit, "admin", "secretary"))
+	mux.Handle("GET /api/import/presets", s.requireRole(s.handleListImportPresets, "admin", "secretary"))
+	mux.Handle("POST /api/import/preview", s.requireRole(s.handleImportPreview, "admin", "secretary"))
+	mux.Handle("POST /api/import/commit", s.requireRole(s.handleImportCommit, "admin", "secretary"))
 	mux.Handle("GET /api/athletes/export", s.requireRole(s.handleExportAthletes, "admin", "secretary"))
 
 	mux.Handle("GET /api/groups", s.requireAuth(s.handleListGroups))

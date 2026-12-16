@@ -1,0 +1,63 @@
+package migration
+
+// NewGeplassAdapter returns the migration adapter for Geplass (Italian ASD cloud software).
+func NewGeplassAdapter() MigrationAdapter {
+	return &ColumnAdapter{
+		AdapterInfo: AdapterInfo{
+			ID:               "geplass",
+			Name:             "Geplass",
+			Category:         "ASD / SSD",
+			Description:      "Importa anagrafica soci, Libro Soci, certificati medici, gruppi/corsi, quote associative e ricevute da Geplass.",
+			SupportedFormats: []string{"xlsx", "csv", "zip"},
+			Entities:         []string{"athletes", "guardians", "medical_certificates", "groups", "fees", "libro_soci"},
+			ExportSteps: []string{
+				"Accedi al gestionale Geplass e vai su Soci → Elenco Soci (o Libro Soci).",
+				"Clicca su Esporta Excel (.xlsx) o CSV includendo dati anagrafici, numero tessera socio, data iscrizione, certificato medico e corso.",
+				"Se vuoi migrare anche le ricevute, esporta Contabilità → Quote / Ricevute e carica i file in un unico .zip.",
+				"Carica il file qui sotto e verifica il riepilogo prima di confermare.",
+			},
+			ExportTips: "Geplass gestisce sia il Libro Soci (Numero Socio, Data Iscrizione, Tipo Socio) sia le ricevute associative: MiaASD popola entrambe le sezioni in un'unica importazione.",
+		},
+		SignatureHeaders: []SignatureHeader{
+			{Aliases: []string{"id socio geplass", "codice socio geplass", "tessera geplass"}, Weight: 40},
+			{Aliases: []string{"n. progressivo libro soci", "data iscrizione libro soci", "stato socio"}, Weight: 30},
+			{Aliases: []string{"scadenza certificato medico geplass", "certificato medico scad.", "visita medica scad."}, Weight: 25},
+			{Aliases: []string{"quota associativa annua", "n. ricevuta geplass", "incasso ricevuta"}, Weight: 25},
+			{Aliases: []string{"corso / gruppo geplass", "attivita socio"}, Weight: 20},
+		},
+		SheetNameHints: []string{"geplass", "elenco soci"},
+		FieldAliases: map[string][]string{
+			"first_name":         {"nome socio", "nome"},
+			"last_name":          {"cognome socio", "cognome"},
+			"tax_code":           {"codice fiscale", "cf socio", "cf"},
+			"birth_date":         {"data nascita", "data di nascita"},
+			"email":              {"email", "e-mail"},
+			"phone":              {"cellulare", "telefono"},
+			"address":            {"indirizzo", "via"},
+			"city":               {"comune", "citta"},
+			"postal_code":        {"cap"},
+			"province":           {"provincia", "prov"},
+			"guardian_name":      {"genitore / tutore", "tutore", "genitore"},
+			"guardian_tax_code":  {"cf genitore", "codice fiscale tutore"},
+			"guardian_email":     {"email genitore"},
+			"guardian_phone":     {"telefono genitore"},
+			"medical_expires_at": {"scadenza certificato medico geplass", "certificato medico scad.", "visita medica scad.", "scadenza certificato"},
+			"medical_type":       {"tipo certificato", "tipo visita"},
+			"group_name":         {"corso / gruppo geplass", "attivita socio", "corso", "gruppo"},
+			"fee_title":          {"quota associativa annua", "causale quota", "descrizione quota"},
+			"fee_amount":         {"importo quota", "importo ricevuta", "importo"},
+			"fee_paid":           {"incasso ricevuta", "importo pagato", "pagato"},
+			"fee_status":         {"stato pagamento", "stato quota"},
+			"fee_paid_at":        {"data ricevuta", "data pagamento"},
+			"fee_method":         {"modalita pagamento", "metodo pagamento"},
+			"receipt_number":     {"n. ricevuta geplass", "numero ricevuta", "n. ricevuta"},
+			"member_number":      {"n. progressivo libro soci", "numero socio", "n. socio"},
+			"member_type":        {"tipo socio", "categoria socio"},
+			"admitted_at":        {"data iscrizione libro soci", "data ammissione", "data iscrizione"},
+			"resigned_at":        {"data dimissioni", "data uscita"},
+			"member_fee_paid":    {"quota pagata", "in regola"},
+			"notes":              {"note", "annotazioni"},
+		},
+		DefaultFeeTitle: "Quota associativa Geplass",
+	}
+}
