@@ -106,3 +106,67 @@ func TestBridgeUpgradeTrialAndWebhook(t *testing.T) {
 		t.Fatalf("expected active+connected, got %+v", stBody)
 	}
 }
+
+func TestBridgeRelayMonthlyQuotas(t *testing.T) {
+	st, err := NewAccountStore(filepath.Join(t.TempDir(), "accounts.json"))
+	if err != nil {
+		t.Fatalf("NewAccountStore: %v", err)
+	}
+	curTime := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	st.nowFunc = func() time.Time { return curTime }
+
+	relay := NewRelayServer(RelayConfig{
+		BaseDomain:             "relay.miaasd.org",
+		DefaultMonthlyRequests: 2,
+		DefaultMonthlyBytes:    1024 * 1024,
+	}, st)
+	ts := httptest.NewServer(relay)
+	defer ts.Close()
+
+	acc, tok, err := st.CreateTrial("quota-relay")
+	if err != nil {
+		t.Fatalf("CreateTrial: %v", err)
+	}
+
+	localApp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})
+	client := NewClient(localApp)
+	client.Configure(true, ts.URL, acc.Slug, tok, "relay.miaasd.org")
+	defer client.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if client.Status().State == "connected" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if client.Status().State != "connected" {
+		t.Fatalf("bridge failed to connect")
+	}
+
+	doProxy := func() int {
+		req := httptest.NewRequest(http.MethodGet, "http://quota-relay.relay.miaasd.org/ping", nil)
+		req.Host = "quota-relay.relay.miaasd.org"
+		rec := httptest.NewRecorder()
+		relay.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if code := doProxy(); code != http.StatusOK {
+		t.Fatalf("req 1 expected 200, got %d", code)
+	}
+	if code := doProxy(); code != http.StatusOK {
+		t.Fatalf("req 2 expected 200, got %d", code)
+	}
+	if code := doProxy(); code != http.StatusTooManyRequests {
+		t.Fatalf("req 3 over quota expected 429, got %d", code)
+	}
+
+	// Next month rollover (within 30-day trial) resets usage counters
+	curTime = time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	if code := doProxy(); code != http.StatusOK {
+		t.Fatalf("req after month rollover expected 200, got %d", code)
+	}
+}

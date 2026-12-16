@@ -251,6 +251,7 @@ type RunReport struct {
 	Sent           int `json:"sent"`
 	Failed         int `json:"failed"`
 	DryRun         int `json:"dry_run"`
+	QuotaBlocked   int `json:"quota_blocked"`
 	WhatsAppSent   int `json:"whatsapp_sent"`
 	WhatsAppFailed int `json:"whatsapp_failed"`
 	WhatsAppDryRun int `json:"whatsapp_dry_run"`
@@ -259,6 +260,7 @@ type RunReport struct {
 type RunOptions struct {
 	DryRun          bool
 	WhatsAppAPIBase string
+	BeforeSendEmail func() error
 }
 
 // RunDailyCheck evaluates expiring medical certificates and overdue fee orders for one organization.
@@ -342,13 +344,22 @@ func RunDailyCheckWithOptions(ctx context.Context, db *sql.DB, orgID string, opt
 				status := "dry_run"
 				errMsg := ""
 				if !opts.DryRun {
-					if err := Send(ctx, cfg, mc.email, subj, body); err != nil {
-						status = "failed"
-						errMsg = err.Error()
-						rep.Failed++
-					} else {
-						status = "sent"
-						rep.Sent++
+					if opts.BeforeSendEmail != nil {
+						if qErr := opts.BeforeSendEmail(); qErr != nil {
+							status = "quota_exceeded"
+							errMsg = qErr.Error()
+							rep.QuotaBlocked++
+						}
+					}
+					if status != "quota_exceeded" {
+						if err := Send(ctx, cfg, mc.email, subj, body); err != nil {
+							status = "failed"
+							errMsg = err.Error()
+							rep.Failed++
+						} else {
+							status = "sent"
+							rep.Sent++
+						}
 					}
 				} else {
 					rep.DryRun++
@@ -464,13 +475,22 @@ func RunDailyCheckWithOptions(ctx context.Context, db *sql.DB, orgID string, opt
 				status := "dry_run"
 				errMsg := ""
 				if !opts.DryRun {
-					if err := Send(ctx, cfg, fc.email, subj, body); err != nil {
-						status = "failed"
-						errMsg = err.Error()
-						rep.Failed++
-					} else {
-						status = "sent"
-						rep.Sent++
+					if opts.BeforeSendEmail != nil {
+						if qErr := opts.BeforeSendEmail(); qErr != nil {
+							status = "quota_exceeded"
+							errMsg = qErr.Error()
+							rep.QuotaBlocked++
+						}
+					}
+					if status != "quota_exceeded" {
+						if err := Send(ctx, cfg, fc.email, subj, body); err != nil {
+							status = "failed"
+							errMsg = err.Error()
+							rep.Failed++
+						} else {
+							status = "sent"
+							rep.Sent++
+						}
 					}
 				} else {
 					rep.DryRun++

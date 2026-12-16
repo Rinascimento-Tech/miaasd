@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -81,9 +82,18 @@ type TenantRecord struct {
 	Suspended            bool      `json:"suspended,omitempty"`
 	StripeCustomerID     string    `json:"stripe_customer_id,omitempty"`
 	StripeSubscriptionID string    `json:"stripe_subscription_id,omitempty"`
-	BillingStatus        string    `json:"billing_status,omitempty"`
-	CancelAtPeriodEnd    bool      `json:"cancel_at_period_end,omitempty"`
-	LastStripeEventID    string    `json:"last_stripe_event_id,omitempty"`
+	BillingStatus        string      `json:"billing_status,omitempty"`
+	CancelAtPeriodEnd    bool        `json:"cancel_at_period_end,omitempty"`
+	LastStripeEventID    string      `json:"last_stripe_event_id,omitempty"`
+	Quotas               QuotaLimits `json:"quotas,omitempty"`
+	UsageMonth           string      `json:"usage_month,omitempty"`
+	MonthlyRelayRequests int64       `json:"monthly_relay_requests,omitempty"`
+	MonthlyRelayBytes    int64       `json:"monthly_relay_bytes,omitempty"`
+	LastBackupAt         time.Time   `json:"last_backup_at,omitempty"`
+	LastBackupSizeBytes  int64       `json:"last_backup_size_bytes,omitempty"`
+	LastBackupKey        string      `json:"last_backup_key,omitempty"`
+	LastBackupError      string      `json:"last_backup_error,omitempty"`
+	BackupCount          int         `json:"backup_count,omitempty"`
 }
 
 // IsApproved reports whether the tenant has been approved (empty ApprovalStatus is treated as approved for backward compatibility).
@@ -135,12 +145,17 @@ type TenantManager struct {
 	WebhookSecret string
 	Stripe        StripeConfig
 	Mailer        CloudMailer
+	Quotas        QuotaConfig
+	UnitCosts     UnitCostConfig
+	Backup        BackupConfig
+	BackupStore   storage.Store
 	PowDifficulty int
 
 	mu                    sync.RWMutex
 	tenants               map[string]*tenantHandle
 	records               map[string]TenantRecord
 	processedStripeEvents map[string]time.Time
+	lastGlobalBackupAt    time.Time
 	signupMu              sync.Mutex
 	signupHits       map[string][]time.Time
 	adminLoginHits   map[string][]time.Time
@@ -164,22 +179,30 @@ func NewTenantManager(baseDir, baseDomain, adminToken string, spaHandler http.Ha
 	if _, err := rand.Read(powSecret); err != nil {
 		return nil, err
 	}
+	backupCfg, backupStore, backupErr := BackupStoreFromEnv()
+	if backupErr != nil {
+		log.Printf("cloud backup store init warning: %v", backupErr)
+	}
 	tm := &TenantManager{
-		BaseDir:       baseDir,
-		BaseDomain:    strings.ToLower(strings.TrimSpace(baseDomain)),
-		SPAHandler:    spaHandler,
-		AdminToken:    adminToken,
-		WebhookSecret:  os.Getenv("CLOUD_WEBHOOK_SECRET"),
-		Stripe:         StripeConfigFromEnv(),
-		Mailer:         CloudMailerFromEnv(),
-		PowDifficulty:  DefaultPoWDifficulty,
+		BaseDir:               baseDir,
+		BaseDomain:            strings.ToLower(strings.TrimSpace(baseDomain)),
+		SPAHandler:            spaHandler,
+		AdminToken:            adminToken,
+		WebhookSecret:         os.Getenv("CLOUD_WEBHOOK_SECRET"),
+		Stripe:                StripeConfigFromEnv(),
+		Mailer:                CloudMailerFromEnv(),
+		Quotas:                QuotaConfigFromEnv(),
+		UnitCosts:             UnitCostConfigFromEnv(),
+		Backup:                backupCfg,
+		BackupStore:           backupStore,
+		PowDifficulty:         DefaultPoWDifficulty,
 		tenants:               map[string]*tenantHandle{},
 		records:               map[string]TenantRecord{},
 		processedStripeEvents: map[string]time.Time{},
 		signupHits:            map[string][]time.Time{},
-		adminLoginHits: map[string][]time.Time{},
-		powSecret:      powSecret,
-		powUsed:        map[string]time.Time{},
+		adminLoginHits:        map[string][]time.Time{},
+		powSecret:             powSecret,
+		powUsed:               map[string]time.Time{},
 	}
 	tm.loadRecords()
 	return tm, nil
@@ -221,6 +244,7 @@ func (tm *TenantManager) StartEvictor(stopCh <-chan struct{}, interval, maxIdle 
 func (tm *TenantManager) Close() {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
+	_ = tm.saveRecordsLocked()
 	for slug, th := range tm.tenants {
 		_ = th.conn.Close()
 		delete(tm.tenants, slug)
@@ -292,6 +316,17 @@ func (tm *TenantManager) getOrOpen(slug string) (*tenantHandle, error) {
 		return nil, err
 	}
 	srv := api.NewServer(conn, dbPath, st)
+	srv.QuotaProvider = func() api.TenantQuota {
+		now := time.Now().UTC()
+		tm.mu.RLock()
+		rec := tm.records[slug]
+		tm.mu.RUnlock()
+		lim := tm.EffectiveQuotas(rec, now)
+		return api.TenantQuota{
+			StorageBytes:  lim.StorageBytes,
+			MonthlyEmails: lim.MonthlyEmails,
+		}
+	}
 	th := &tenantHandle{
 		conn:     conn,
 		handler:  srv.Routes(tm.SPAHandler),
@@ -657,6 +692,14 @@ func (tm *TenantManager) handleTenantCloudEndpoints(w http.ResponseWriter, r *ht
 
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/cloud/subscription":
+		lim := tm.EffectiveQuotas(rec, now)
+		usage := tm.collectTenantUsage(slug, now)
+		relayReqs := rec.MonthlyRelayRequests
+		relayBytes := rec.MonthlyRelayBytes
+		if rec.UsageMonth != now.Format("2006-01") {
+			relayReqs = 0
+			relayBytes = 0
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"mode":                 "cloud",
 			"slug":                 slug,
@@ -670,6 +713,18 @@ func (tm *TenantManager) handleTenantCloudEndpoints(w http.ResponseWriter, r *ht
 			"stripe_enabled":       tm.Stripe.Enabled(),
 			"has_customer":         rec.StripeCustomerID != "",
 			"pricing":              tm.Stripe.PricingInfo(),
+			"quotas": map[string]any{
+				"storage_bytes":          lim.StorageBytes,
+				"monthly_emails":         lim.MonthlyEmails,
+				"monthly_relay_requests": lim.MonthlyRelayRequests,
+				"monthly_relay_bytes":    lim.MonthlyRelayBytes,
+			},
+			"usage": map[string]any{
+				"storage_bytes":          usage.TotalStorageBytes,
+				"monthly_emails_sent":    usage.MonthlyEmailsSent,
+				"monthly_relay_requests": relayReqs,
+				"monthly_relay_bytes":    relayBytes,
+			},
 		})
 		return true
 
@@ -807,8 +862,9 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tm.mu.RLock()
 	rec, hasRec := tm.records[slug]
 	tm.mu.RUnlock()
+	now := time.Now().UTC()
 	if hasRec {
-		st := rec.EffectiveStatus(time.Now().UTC())
+		st := rec.EffectiveStatus(now)
 		if (st == "expired" || st == "suspended") &&
 			r.Method != http.MethodGet && r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" {
 			w.Header().Set("Content-Type", "application/json")
@@ -816,9 +872,24 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"error":"Abbonamento Cloud scaduto o sospeso. Attiva l'abbonamento o scarica il backup completo dei tuoi dati."}`))
 			return
 		}
+		// Enforce per-tenant monthly relay/traffic quota while always allowing backup download & auth
+		if r.URL.Path != "/api/club/backup" && r.URL.Path != "/api/backup" && r.URL.Path != "/api/login" && r.URL.Path != "/api/logout" {
+			if allowed, _, _, _ := tm.checkTenantRelayQuota(slug, now); !allowed {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"Quota mensile traffico/relay esaurita per questo spazio Cloud. Contatta l'amministratore o scarica il backup."}`))
+				return
+			}
+		}
 	}
 
-	th.handler.ServeHTTP(w, r)
+	cw := &countingResponseWriter{ResponseWriter: w}
+	th.handler.ServeHTTP(cw, r)
+	reqBytes := r.ContentLength
+	if reqBytes < 0 {
+		reqBytes = 0
+	}
+	tm.recordTenantRelayUsage(slug, 1, reqBytes+cw.bytes, now)
 }
 
 func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Request) {
@@ -1067,6 +1138,30 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 
 	case r.Method == http.MethodGet && r.URL.Path == "/api/cloud/admin/tenants":
 		tm.handleAdminListTenants(w, r)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/cloud/admin/telemetry":
+		_ = json.NewEncoder(w).Encode(tm.BuildTelemetryReport(time.Now().UTC()))
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/cloud/admin/backups/run":
+		if tm.BackupStore == nil {
+			http.Error(w, `{"error":"Backup off-site non configurato (imposta CLOUD_BACKUP_S3_BUCKET o CLOUD_BACKUP_DIR)"}`, http.StatusServiceUnavailable)
+			return
+		}
+		results := tm.BackupAllTenants(r.Context())
+		okCount, errCount := 0, 0
+		for _, res := range results {
+			if res.Error != "" {
+				errCount++
+			} else {
+				okCount++
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":      errCount == 0,
+			"backed":  okCount,
+			"errors":  errCount,
+			"results": results,
+		})
 
 	case strings.HasPrefix(r.URL.Path, "/api/cloud/admin/tenants/"):
 		tm.handleAdminTenantAction(w, r)
@@ -1402,6 +1497,20 @@ func (tm *TenantManager) handleAdminTenantAction(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// GET /api/cloud/admin/tenants/<slug>/backups
+	if r.Method == http.MethodGet && len(parts) == 2 && parts[1] == "backups" {
+		keys, err := tm.ListTenantBackups(r.Context(), slug)
+		if err != nil {
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"slug":    slug,
+			"backups": keys,
+		})
+		return
+	}
+
 	if r.Method != http.MethodPost || len(parts) != 2 {
 		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
 		return
@@ -1521,6 +1630,87 @@ func (tm *TenantManager) handleAdminTenantAction(w http.ResponseWriter, r *http.
 			"ok":     true,
 			"slug":   slug,
 			"status": rec.EffectiveStatus(now),
+		})
+
+	case "backup":
+		if tm.BackupStore == nil {
+			http.Error(w, `{"error":"Backup off-site non configurato (imposta CLOUD_BACKUP_S3_BUCKET o CLOUD_BACKUP_DIR)"}`, http.StatusServiceUnavailable)
+			return
+		}
+		tm.mu.RLock()
+		_, exists := tm.records[slug]
+		tm.mu.RUnlock()
+		if !exists {
+			http.Error(w, `{"error":"Spazio non trovato"}`, http.StatusNotFound)
+			return
+		}
+		res := tm.BackupTenant(r.Context(), slug)
+		if res.Error != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		_ = json.NewEncoder(w).Encode(res)
+
+	case "quotas":
+		var body struct {
+			StorageMB            *int64 `json:"storage_mb"`
+			MonthlyEmails        *int   `json:"monthly_emails"`
+			MonthlyRelayRequests *int64 `json:"monthly_relay_requests"`
+			MonthlyRelayMB       *int64 `json:"monthly_relay_mb"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+			http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+			return
+		}
+		tm.mu.Lock()
+		prev, ok := tm.records[slug]
+		if !ok {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Spazio non trovato"}`, http.StatusNotFound)
+			return
+		}
+		rec := prev
+		if body.StorageMB != nil {
+			if *body.StorageMB <= 0 {
+				rec.Quotas.StorageBytes = 0
+			} else {
+				rec.Quotas.StorageBytes = *body.StorageMB * 1024 * 1024
+			}
+		}
+		if body.MonthlyEmails != nil {
+			if *body.MonthlyEmails <= 0 {
+				rec.Quotas.MonthlyEmails = 0
+			} else {
+				rec.Quotas.MonthlyEmails = *body.MonthlyEmails
+			}
+		}
+		if body.MonthlyRelayRequests != nil {
+			if *body.MonthlyRelayRequests <= 0 {
+				rec.Quotas.MonthlyRelayRequests = 0
+			} else {
+				rec.Quotas.MonthlyRelayRequests = *body.MonthlyRelayRequests
+			}
+		}
+		if body.MonthlyRelayMB != nil {
+			if *body.MonthlyRelayMB <= 0 {
+				rec.Quotas.MonthlyRelayBytes = 0
+			} else {
+				rec.Quotas.MonthlyRelayBytes = *body.MonthlyRelayMB * 1024 * 1024
+			}
+		}
+		tm.records[slug] = rec
+		if err := tm.saveRecordsLocked(); err != nil {
+			tm.records[slug] = prev
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Errore salvataggio"}`, http.StatusInternalServerError)
+			return
+		}
+		eff := tm.EffectiveQuotas(rec, now)
+		tm.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":               true,
+			"slug":             slug,
+			"custom_quotas":    rec.Quotas,
+			"effective_quotas": eff,
 		})
 
 	default:

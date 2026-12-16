@@ -78,6 +78,7 @@ func main() {
 		}
 		defer tm.Close()
 		tm.StartEvictor(ctx.Done(), 5*time.Minute, 30*time.Minute)
+		tm.StartBackupScheduler(ctx.Done())
 		httpServer := &http.Server{
 			Addr:              *addr,
 			Handler:           tm,

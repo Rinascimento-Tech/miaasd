@@ -179,6 +179,33 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if s.QuotaProvider != nil {
+		if q := s.QuotaProvider(); q.StorageBytes > 0 {
+			var usedBytes int64
+			_ = s.DB.QueryRow(`SELECT COALESCE(SUM(size_bytes), 0) FROM attachments WHERE org_id = ?`, p.OrgID).Scan(&usedBytes)
+			var replacedID string
+			switch entityType {
+			case "club_logo":
+				_ = s.DB.QueryRow(`SELECT logo_attachment_id FROM organizations WHERE id = ?`, p.OrgID).Scan(&replacedID)
+			case "club_signature":
+				_ = s.DB.QueryRow(`SELECT signature_attachment_id FROM organizations WHERE id = ?`, p.OrgID).Scan(&replacedID)
+			case "medical_certificate":
+				_ = s.DB.QueryRow(`SELECT attachment_id FROM medical_certificates WHERE id = ? AND org_id = ?`, entityID, p.OrgID).Scan(&replacedID)
+			}
+			if replacedID != "" {
+				var oldSize int64
+				_ = s.DB.QueryRow(`SELECT size_bytes FROM attachments WHERE id = ? AND org_id = ?`, replacedID, p.OrgID).Scan(&oldSize)
+				if usedBytes >= oldSize {
+					usedBytes -= oldSize
+				}
+			}
+			if usedBytes+int64(len(data)) > q.StorageBytes {
+				writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Quota spazio di archiviazione esaurita (limite %d MB). Elimina vecchi allegati o richiedi un aumento di quota.", q.StorageBytes/(1024*1024)))
+				return
+			}
+		}
+	}
+
 	id := newID()
 	filename := sanitizeFilename(header.Filename)
 	storageKey := fmt.Sprintf("%s/%s/%s%s", p.OrgID, entityType, id, ext)

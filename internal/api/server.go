@@ -20,6 +20,13 @@ type ctxKey string
 
 const principalKey ctxKey = "principal"
 
+// TenantQuota defines optional per-tenant resource limits enforced in Cloud mode.
+// Zero values mean unlimited (default for self-hosted local installations).
+type TenantQuota struct {
+	StorageBytes  int64
+	MonthlyEmails int
+}
+
 type Server struct {
 	DB              *sql.DB
 	DBPath          string
@@ -28,6 +35,7 @@ type Server struct {
 	AllowLocalRelay bool
 	StripeAPIBase   string
 	WhatsAppAPIBase string
+	QuotaProvider   func() TenantQuota
 	Now             func() time.Time
 	storeMu         sync.Mutex
 }

@@ -1,10 +1,32 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/Rinascimento-Tech/miaasd/internal/notify"
 )
+
+func (s *Server) checkEmailQuota(orgID string) error {
+	if s.QuotaProvider == nil {
+		return nil
+	}
+	q := s.QuotaProvider()
+	if q.MonthlyEmails <= 0 {
+		return nil
+	}
+	monthPrefix := s.now().UTC().Format("2006-01") + "%"
+	var sent int
+	_ = s.DB.QueryRow(`
+		SELECT COUNT(*)
+		FROM notification_logs
+		WHERE org_id = ? AND channel = 'email' AND status = 'sent' AND sent_at LIKE ?
+	`, orgID, monthPrefix).Scan(&sent)
+	if sent >= q.MonthlyEmails {
+		return fmt.Errorf("Quota mensile email raggiunta (%d/%d). Attendi il mese successivo o richiedi un aumento di quota.", sent, q.MonthlyEmails)
+	}
+	return nil
+}
 
 func (s *Server) handleGetNotificationSettings(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
@@ -219,6 +241,10 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 	if to == "" {
 		to = p.Email
 	}
+	if err := s.checkEmailQuota(p.OrgID); err != nil {
+		writeError(w, http.StatusTooManyRequests, err.Error())
+		return
+	}
 	cfg := notify.LoadSettings(s.DB, p.OrgID)
 	err := notify.Send(r.Context(), cfg, to, "Test configurazione email MiaASD", "Questa è una email di prova inviata da MiaASD.")
 	status := "sent"
@@ -296,6 +322,9 @@ func (s *Server) handleRunNotificationsNow(w http.ResponseWriter, r *http.Reques
 	rep, err := notify.RunDailyCheckWithOptions(r.Context(), s.DB, p.OrgID, notify.RunOptions{
 		DryRun:          req.DryRun,
 		WhatsAppAPIBase: s.WhatsAppAPIBase,
+		BeforeSendEmail: func() error {
+			return s.checkEmailQuota(p.OrgID)
+		},
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

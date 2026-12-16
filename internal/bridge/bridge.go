@@ -139,12 +139,17 @@ func (c *FrameConn) ReadFrame() (TunnelFrame, error) {
 // --- Persistent Account Store (mirrors confluo-relay accounts.json) ---
 
 type Account struct {
-	Slug           string    `json:"slug"`
-	TokenHash      string    `json:"token_hash"`
-	CreatedAt      time.Time `json:"created_at"`
-	TrialExpiresAt time.Time `json:"trial_expires_at"`
-	PaidUntil      time.Time `json:"paid_until,omitempty"`
-	Suspended      bool      `json:"suspended,omitempty"`
+	Slug                 string    `json:"slug"`
+	TokenHash            string    `json:"token_hash"`
+	CreatedAt            time.Time `json:"created_at"`
+	TrialExpiresAt       time.Time `json:"trial_expires_at"`
+	PaidUntil            time.Time `json:"paid_until,omitempty"`
+	Suspended            bool      `json:"suspended,omitempty"`
+	UsageMonth           string    `json:"usage_month,omitempty"`
+	MonthlyRequests      int64     `json:"monthly_requests,omitempty"`
+	MonthlyBytes         int64     `json:"monthly_bytes,omitempty"`
+	QuotaMonthlyRequests int64     `json:"quota_monthly_requests,omitempty"`
+	QuotaMonthlyBytes    int64     `json:"quota_monthly_bytes,omitempty"`
 }
 
 func (a Account) EffectiveStatus(now time.Time) string {
@@ -341,13 +346,87 @@ func (s *AccountStore) ApplyBilling(slug, action string, days int) error {
 	return s.saveLocked()
 }
 
+// CheckQuota reports whether the account is within its monthly request and bandwidth quotas.
+func (s *AccountStore) CheckQuota(slug string, defaultMaxReqs, defaultMaxBytes int64) (allowed bool, usedReqs, maxReqs, usedBytes, maxBytes int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.accounts[slug]
+	if !ok {
+		return true, 0, defaultMaxReqs, 0, defaultMaxBytes
+	}
+	month := s.nowFunc().UTC().Format("2006-01")
+	if acc.UsageMonth != month {
+		acc.UsageMonth = month
+		acc.MonthlyRequests = 0
+		acc.MonthlyBytes = 0
+		s.accounts[slug] = acc
+	}
+	maxReqs = defaultMaxReqs
+	if acc.QuotaMonthlyRequests > 0 {
+		maxReqs = acc.QuotaMonthlyRequests
+	}
+	maxBytes = defaultMaxBytes
+	if acc.QuotaMonthlyBytes > 0 {
+		maxBytes = acc.QuotaMonthlyBytes
+	}
+	if maxReqs > 0 && acc.MonthlyRequests >= maxReqs {
+		return false, acc.MonthlyRequests, maxReqs, acc.MonthlyBytes, maxBytes
+	}
+	if maxBytes > 0 && acc.MonthlyBytes >= maxBytes {
+		return false, acc.MonthlyRequests, maxReqs, acc.MonthlyBytes, maxBytes
+	}
+	return true, acc.MonthlyRequests, maxReqs, acc.MonthlyBytes, maxBytes
+}
+
+// RecordUsage increments the monthly request and bandwidth counters for an account.
+func (s *AccountStore) RecordUsage(slug string, addReqs, addBytes int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.accounts[slug]
+	if !ok {
+		return
+	}
+	month := s.nowFunc().UTC().Format("2006-01")
+	if acc.UsageMonth != month {
+		acc.UsageMonth = month
+		acc.MonthlyRequests = 0
+		acc.MonthlyBytes = 0
+	}
+	acc.MonthlyRequests += addReqs
+	acc.MonthlyBytes += addBytes
+	s.accounts[slug] = acc
+	_ = s.saveLocked()
+}
+
+// SetQuotas overrides the monthly request and bandwidth quotas for a specific account (0 = default).
+func (s *AccountStore) SetQuotas(slug string, maxReqs, maxBytes int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acc, ok := s.accounts[slug]
+	if !ok {
+		return fmt.Errorf("account not found")
+	}
+	if maxReqs < 0 {
+		maxReqs = 0
+	}
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
+	acc.QuotaMonthlyRequests = maxReqs
+	acc.QuotaMonthlyBytes = maxBytes
+	s.accounts[slug] = acc
+	return s.saveLocked()
+}
+
 // --- Relay Server (single HTTP/443 port behind Caddy, mirrors confluo-relay) ---
 
 type RelayConfig struct {
-	BaseDomain     string
-	CheckoutBase   string
-	WebhookSecret  string
-	RequestTimeout time.Duration
+	BaseDomain             string
+	CheckoutBase           string
+	WebhookSecret          string
+	RequestTimeout         time.Duration
+	DefaultMonthlyRequests int64 // 0 = unlimited
+	DefaultMonthlyBytes    int64 // 0 = unlimited
 }
 
 type relaySession struct {
@@ -560,15 +639,28 @@ func (s *RelayServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	_, connected := s.sessions[acc.Slug]
 	s.mu.RUnlock()
 	domain := fmt.Sprintf("%s.%s", acc.Slug, s.cfg.BaseDomain)
+	maxReqs := s.cfg.DefaultMonthlyRequests
+	if acc.QuotaMonthlyRequests > 0 {
+		maxReqs = acc.QuotaMonthlyRequests
+	}
+	maxBytes := s.cfg.DefaultMonthlyBytes
+	if acc.QuotaMonthlyBytes > 0 {
+		maxBytes = acc.QuotaMonthlyBytes
+	}
 	writeJSONResp(w, http.StatusOK, map[string]any{
-		"slug":             acc.Slug,
-		"domain":           domain,
-		"public_url":       "https://" + domain,
-		"status":           acc.EffectiveStatus(now),
-		"days_remaining":   acc.DaysRemaining(now),
-		"connected":        connected,
-		"trial_expires_at": acc.TrialExpiresAt.Format(time.RFC3339),
-		"checkout_url":     s.cfg.CheckoutBase + acc.Slug,
+		"slug":                   acc.Slug,
+		"domain":                 domain,
+		"public_url":             "https://" + domain,
+		"status":                 acc.EffectiveStatus(now),
+		"days_remaining":         acc.DaysRemaining(now),
+		"connected":              connected,
+		"trial_expires_at":       acc.TrialExpiresAt.Format(time.RFC3339),
+		"checkout_url":           s.cfg.CheckoutBase + acc.Slug,
+		"usage_month":            acc.UsageMonth,
+		"monthly_requests":       acc.MonthlyRequests,
+		"monthly_bytes":          acc.MonthlyBytes,
+		"quota_monthly_requests": maxReqs,
+		"quota_monthly_bytes":    maxBytes,
 	})
 }
 
@@ -680,6 +772,10 @@ func (s *RelayServer) handleSubdomainProxy(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "Club bridge subscription "+st, http.StatusPaymentRequired)
 			return
 		}
+		if allowed, _, _, _, _ := s.store.CheckQuota(slug, s.cfg.DefaultMonthlyRequests, s.cfg.DefaultMonthlyBytes); !allowed {
+			http.Error(w, "Club bridge monthly quota exceeded", http.StatusTooManyRequests)
+			return
+		}
 	}
 	s.mu.RLock()
 	sess, ok := s.sessions[slug]
@@ -728,6 +824,7 @@ func (s *RelayServer) handleSubdomainProxy(w http.ResponseWriter, r *http.Reques
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(resp.Body)
+	s.store.RecordUsage(slug, 1, int64(len(body)+len(resp.Body)))
 }
 
 func writeJSONResp(w http.ResponseWriter, status int, v any) {

@@ -225,6 +225,88 @@
       color: var(--muted);
       font-size: 14px;
     }
+    .view-nav {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .view-btn {
+      padding: 8px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .view-btn.active {
+      background: var(--emerald);
+      color: #fff;
+      border-color: var(--emerald);
+    }
+    .panel-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      font-size: 13px;
+    }
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow-x: auto;
+    }
+    table.econ {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    table.econ th {
+      text-align: left;
+      padding: 11px 12px;
+      background: #f8fafc;
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    table.econ td {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    table.econ tr:last-child td { border-bottom: none; }
+    table.econ tr.warn-row { background: #fffbeb; }
+    .bar {
+      width: 90px;
+      height: 6px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+    .bar > i {
+      display: block;
+      height: 100%;
+      background: var(--emerald);
+    }
+    .bar > i.warn { background: #d97706; }
+    .bar > i.crit { background: #dc2626; }
+    .sub-txt { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .btn-sm { padding: 5px 9px; font-size: 12px; border-radius: 7px; }
     @media (max-width: 720px) {
       .stats { grid-template-columns: repeat(2, 1fr); }
     }
@@ -266,24 +348,82 @@
     </header>
 
     <main class="container">
-      <div class="stats">
-        <div class="stat"><div class="stat-label">In attesa</div><div class="stat-val amber" id="cnt-pending">0</div></div>
-        <div class="stat"><div class="stat-label">Attivi / Trial</div><div class="stat-val green" id="cnt-approved">0</div></div>
-        <div class="stat"><div class="stat-label">Sospesi</div><div class="stat-val" id="cnt-suspended">0</div></div>
-        <div class="stat"><div class="stat-label">Rifiutati</div><div class="stat-val red" id="cnt-rejected">0</div></div>
-      </div>
+      <nav class="view-nav" id="view-nav">
+        <button class="view-btn active" data-view="tenants" type="button">Approvazioni &amp; Spazi</button>
+        <button class="view-btn" data-view="telemetry" type="button">Unit Economics &amp; Backup</button>
+      </nav>
 
-      <div class="toolbar">
-        <div class="tabs" id="tabs">
-          <button class="tab active" data-filter="pending" type="button">In attesa</button>
-          <button class="tab" data-filter="approved" type="button">Attivi</button>
-          <button class="tab" data-filter="rejected" type="button">Rifiutati</button>
-          <button class="tab" data-filter="all" type="button">Tutti</button>
+      <div id="view-tenants">
+        <div class="stats">
+          <div class="stat"><div class="stat-label">In attesa</div><div class="stat-val amber" id="cnt-pending">0</div></div>
+          <div class="stat"><div class="stat-label">Attivi / Trial</div><div class="stat-val green" id="cnt-approved">0</div></div>
+          <div class="stat"><div class="stat-label">Sospesi</div><div class="stat-val" id="cnt-suspended">0</div></div>
+          <div class="stat"><div class="stat-label">Rifiutati</div><div class="stat-val red" id="cnt-rejected">0</div></div>
         </div>
-        <input class="search-box" type="search" id="search" placeholder="Cerca società, slug o email...">
+
+        <div class="toolbar">
+          <div class="tabs" id="tabs">
+            <button class="tab active" data-filter="pending" type="button">In attesa</button>
+            <button class="tab" data-filter="approved" type="button">Attivi</button>
+            <button class="tab" data-filter="rejected" type="button">Rifiutati</button>
+            <button class="tab" data-filter="all" type="button">Tutti</button>
+          </div>
+          <input class="search-box" type="search" id="search" placeholder="Cerca società, slug o email...">
+        </div>
+
+        <div id="list" class="list"></div>
       </div>
 
-      <div id="list" class="list"></div>
+      <div id="view-telemetry" style="display:none">
+        <div class="stats">
+          <div class="stat">
+            <div class="stat-label">MRR stimato</div>
+            <div class="stat-val green" id="tel-mrr">€ 0,00</div>
+            <div class="sub-txt" id="tel-clubs-sub">0 paganti · 0 trial</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Costo medio / club</div>
+            <div class="stat-val" id="tel-avg-cost">€ 0,00</div>
+            <div class="sub-txt" id="tel-total-cost-sub">Totale: € 0,00/mese</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Margine lordo</div>
+            <div class="stat-val green" id="tel-margin">€ 0,00</div>
+            <div class="sub-txt" id="tel-margin-sub">0% · 0 club a rischio</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Storage &amp; Backup</div>
+            <div class="stat-val" id="tel-storage">0 MB</div>
+            <div class="sub-txt" id="tel-backup-sub">Backup: —</div>
+          </div>
+        </div>
+
+        <div class="panel-bar">
+          <div id="tel-backup-info">Backup off-site: verifica in corso...</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn btn-primary btn-sm" id="run-all-backups-btn" type="button">Esegui backup ora (tutti)</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="econ">
+            <thead>
+              <tr>
+                <th>Società</th>
+                <th>Storage</th>
+                <th>Email / mese</th>
+                <th>Relay / mese</th>
+                <th>Backup off-site</th>
+                <th>Unit Economics</th>
+                <th>Azioni</th>
+              </tr>
+            </thead>
+            <tbody id="tel-tbody">
+              <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px">Caricamento telemetria...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </main>
   </section>
 
@@ -297,9 +437,15 @@
       const listEl = document.getElementById("list");
       const searchEl = document.getElementById("search");
       const tabsEl = document.getElementById("tabs");
+      const viewNavEl = document.getElementById("view-nav");
+      const viewTenantsEl = document.getElementById("view-tenants");
+      const viewTelemetryEl = document.getElementById("view-telemetry");
+      const telTbodyEl = document.getElementById("tel-tbody");
+      const runAllBackupsBtn = document.getElementById("run-all-backups-btn");
 
       let allTenants = [];
       let currentFilter = "pending";
+      let currentView = "tenants";
 
       function esc(s) {
         return String(s || "").replace(/[&<>"']/g, function (c) {
@@ -312,6 +458,23 @@
           return new Date(iso).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" });
         } catch (_) { return iso; }
       }
+      function fmtEuro(cents) {
+        const sign = cents < 0 ? "-" : "";
+        const abs = Math.abs(cents || 0) / 100;
+        return sign + "€ " + abs.toFixed(2).replace(".", ",");
+      }
+      function fmtBytes(b) {
+        const n = Number(b || 0);
+        if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+        if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+        if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+        return n + " B";
+      }
+      function barHTML(pct) {
+        const clamped = Math.max(0, Math.min(100, pct || 0));
+        const cls = pct >= 95 ? "crit" : (pct >= 80 ? "warn" : "");
+        return '<div class="bar"><i class="' + cls + '" style="width:' + clamped + '%"></i></div>';
+      }
 
       async function checkAuth() {
         const r = await fetch("/api/cloud/admin/me", { cache: "no-store" });
@@ -319,10 +482,89 @@
           loginView.style.display = "none";
           appView.style.display = "block";
           await loadTenants();
+          if (currentView === "telemetry") {
+            await loadTelemetry();
+          }
         } else {
           appView.style.display = "none";
           loginView.style.display = "flex";
         }
+      }
+
+      async function loadTelemetry() {
+        const r = await fetch("/api/cloud/admin/telemetry", { cache: "no-store" });
+        if (r.status === 401) {
+          await checkAuth();
+          return;
+        }
+        const d = await r.json();
+        const s = d.summary || {};
+        document.getElementById("tel-mrr").textContent = fmtEuro(s.mrr_cents || 0);
+        document.getElementById("tel-clubs-sub").textContent = (s.paid_clubs || 0) + " paganti · " + (s.trial_clubs || 0) + " trial";
+        document.getElementById("tel-avg-cost").textContent = fmtEuro(s.avg_cost_per_club_cents || 0);
+        document.getElementById("tel-total-cost-sub").textContent = "Totale: " + fmtEuro(s.total_estimated_cost_cents || 0) + "/mese";
+        const marginEl = document.getElementById("tel-margin");
+        marginEl.textContent = fmtEuro(s.total_gross_margin_cents || 0);
+        marginEl.className = "stat-val " + ((s.total_gross_margin_cents || 0) >= 0 ? "green" : "red");
+        document.getElementById("tel-margin-sub").textContent = (s.gross_margin_pct || 0) + "% · " + (s.at_risk_clubs || 0) + " club con avvisi";
+        document.getElementById("tel-storage").textContent = fmtBytes(s.total_storage_bytes || 0);
+        document.getElementById("tel-backup-sub").textContent = "Backup: " + fmtBytes(s.total_backup_bytes || 0) + " · " + (s.total_monthly_emails || 0) + " email/mese";
+
+        const infoEl = document.getElementById("tel-backup-info");
+        if (s.backup_configured) {
+          infoEl.innerHTML = '<strong>Backup off-site attivo</strong> (driver: <code>' + esc(s.backup_driver || "s3") + '</code> · retention: ' + (s.backup_retention || 14) + ' snapshot · ogni ' + (s.backup_interval_hours || 24) + 'h' + (s.last_global_backup_at ? ' · ultimo: ' + esc(fmtDate(s.last_global_backup_at)) : '') + ')';
+          runAllBackupsBtn.disabled = false;
+        } else {
+          infoEl.innerHTML = '<strong>Backup off-site non configurato</strong> — imposta <code>CLOUD_BACKUP_S3_BUCKET</code> (R2/S3/B2) o <code>CLOUD_BACKUP_DIR</code> sul server.';
+          runAllBackupsBtn.disabled = true;
+        }
+
+        const rows = d.tenants || [];
+        if (rows.length === 0) {
+          telTbodyEl.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px">Nessuno spazio approvato presente.</td></tr>';
+          return;
+        }
+        telTbodyEl.innerHTML = rows.map(function (t) {
+          const marginCls = t.gross_margin_cents >= 0 ? "color:var(--emerald-dark);font-weight:700" : "color:var(--red-ink);font-weight:700";
+          const backupTxt = t.last_backup_error
+            ? '<span style="color:var(--red-ink)">Errore: ' + esc(t.last_backup_error) + '</span>'
+            : (t.last_backup_at
+                ? '<div>' + esc(fmtDate(t.last_backup_at)) + '</div><div class="sub-txt">' + fmtBytes(t.last_backup_size_bytes) + ' (' + (t.backup_count || 0) + ' snap)</div>'
+                : '<span class="sub-txt">Mai eseguito</span>');
+          return (
+            '<tr class="' + (t.quota_warning ? 'warn-row' : '') + '">' +
+              '<td>' +
+                '<div><strong>' + esc(t.club_name || t.slug) + '</strong> <span class="badge badge-' + esc(t.effective_status) + '">' + esc(t.effective_status) + '</span></div>' +
+                '<div class="sub-txt"><code>' + esc(t.slug) + '</code> · ' + esc(t.plan || "saas_trial") + ' · ' + (t.athletes_count || 0) + ' atleti</div>' +
+              '</td>' +
+              '<td>' +
+                '<div>' + fmtBytes(t.total_storage_bytes) + ' / ' + fmtBytes(t.storage_quota_bytes) + '</div>' +
+                barHTML(t.storage_pct) +
+                '<div class="sub-txt">' + (t.storage_pct || 0) + '% (DB ' + fmtBytes(t.db_size_bytes) + ')</div>' +
+              '</td>' +
+              '<td>' +
+                '<div>' + (t.monthly_emails_sent || 0) + ' / ' + (t.monthly_email_quota || 0) + '</div>' +
+                barHTML(t.email_pct) +
+                '<div class="sub-txt">' + (t.email_pct || 0) + '%</div>' +
+              '</td>' +
+              '<td>' +
+                '<div>' + (t.monthly_relay_requests || 0) + ' req · ' + fmtBytes(t.monthly_relay_bytes) + '</div>' +
+                barHTML(t.relay_pct) +
+                '<div class="sub-txt">' + (t.relay_pct || 0) + '% (lim ' + fmtBytes(t.monthly_relay_quota_bytes) + ')</div>' +
+              '</td>' +
+              '<td>' + backupTxt + '</td>' +
+              '<td>' +
+                '<div>Ricavo: <strong>' + fmtEuro(t.monthly_revenue_cents) + '</strong></div>' +
+                '<div class="sub-txt">Costo: ' + fmtEuro(t.estimated_cost_cents) + '</div>' +
+                '<div style="' + marginCls + '">Margine: ' + fmtEuro(t.gross_margin_cents) + (t.monthly_revenue_cents > 0 ? ' (' + t.gross_margin_pct + '%)' : '') + '</div>' +
+              '</td>' +
+              '<td style="white-space:nowrap">' +
+                '<button class="btn btn-secondary btn-sm" data-tel-act="backup" data-slug="' + esc(t.slug) + '"' + (s.backup_configured ? '' : ' disabled') + '>Backup</button> ' +
+                '<button class="btn btn-secondary btn-sm" data-tel-act="quotas" data-slug="' + esc(t.slug) + '" data-storage-mb="' + Math.round((t.storage_quota_bytes || 0) / (1024 * 1024)) + '" data-emails="' + (t.monthly_email_quota || 0) + '" data-relay-mb="' + Math.round((t.monthly_relay_quota_bytes || 0) / (1024 * 1024)) + '">Quote</button>' +
+              '</td>' +
+            '</tr>'
+          );
+        }).join("");
       }
 
       async function loadTenants() {
@@ -498,7 +740,91 @@
         }
       });
 
-      document.getElementById("refresh-btn").addEventListener("click", loadTenants);
+      viewNavEl.addEventListener("click", async function (e) {
+        const btn = e.target.closest("button[data-view]");
+        if (!btn) return;
+        currentView = btn.getAttribute("data-view");
+        viewNavEl.querySelectorAll(".view-btn").forEach(function (el) {
+          el.classList.toggle("active", el === btn);
+        });
+        viewTenantsEl.style.display = currentView === "tenants" ? "block" : "none";
+        viewTelemetryEl.style.display = currentView === "telemetry" ? "block" : "none";
+        if (currentView === "telemetry") {
+          await loadTelemetry();
+        }
+      });
+
+      runAllBackupsBtn.addEventListener("click", async function () {
+        runAllBackupsBtn.disabled = true;
+        try {
+          const r = await fetch("/api/cloud/admin/backups/run", {
+            method: "POST",
+            headers: { "X-Requested-With": "MiaASD-Admin" }
+          });
+          const d = await r.json().catch(function () { return {}; });
+          if (!r.ok) {
+            alert(d.error || "Errore durante il backup");
+          } else {
+            alert("Backup completato: " + (d.backed || 0) + " ok, " + (d.errors || 0) + " errori.");
+          }
+          await loadTelemetry();
+        } finally {
+          runAllBackupsBtn.disabled = false;
+        }
+      });
+
+      telTbodyEl.addEventListener("click", async function (e) {
+        const btn = e.target.closest("button[data-tel-act]");
+        if (!btn) return;
+        const act = btn.getAttribute("data-tel-act");
+        const slug = btn.getAttribute("data-slug");
+        btn.disabled = true;
+        try {
+          if (act === "backup") {
+            const r = await fetch("/api/cloud/admin/tenants/" + encodeURIComponent(slug) + "/backup", {
+              method: "POST",
+              headers: { "X-Requested-With": "MiaASD-Admin" }
+            });
+            const d = await r.json().catch(function () { return {}; });
+            if (!r.ok || d.error) {
+              alert(d.error || "Backup fallito");
+            }
+          } else if (act === "quotas") {
+            const curStorage = btn.getAttribute("data-storage-mb") || "1024";
+            const curEmails = btn.getAttribute("data-emails") || "1000";
+            const curRelay = btn.getAttribute("data-relay-mb") || "2048";
+            const sMB = prompt("Quota Storage in MB per \"" + slug + "\" (0 = default piano):", curStorage);
+            if (sMB === null) return;
+            const eCnt = prompt("Quota Email/mese per \"" + slug + "\" (0 = default piano):", curEmails);
+            if (eCnt === null) return;
+            const rMB = prompt("Quota Relay/traffico in MB/mese per \"" + slug + "\" (0 = default piano):", curRelay);
+            if (rMB === null) return;
+            const r = await fetch("/api/cloud/admin/tenants/" + encodeURIComponent(slug) + "/quotas", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Requested-With": "MiaASD-Admin" },
+              body: JSON.stringify({
+                storage_mb: parseInt(sMB, 10) || 0,
+                monthly_emails: parseInt(eCnt, 10) || 0,
+                monthly_relay_mb: parseInt(rMB, 10) || 0
+              })
+            });
+            if (!r.ok) {
+              const d = await r.json().catch(function () { return {}; });
+              alert(d.error || "Errore aggiornamento quote");
+            }
+          }
+          await loadTelemetry();
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById("refresh-btn").addEventListener("click", async function () {
+        await loadTenants();
+        if (currentView === "telemetry") {
+          await loadTelemetry();
+        }
+      });
       document.getElementById("logout-btn").addEventListener("click", async function () {
         await fetch("/api/cloud/admin/logout", {
           method: "POST",
