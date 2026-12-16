@@ -1,5 +1,4 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ShieldCheck } from 'lucide-react'
 import { apiFetch } from '../lib/api'
 
 export function SetupPage({ onDone }: { onDone: () => void }) {
@@ -38,9 +37,7 @@ export function SetupPage({ onDone }: { onDone: () => void }) {
     <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
+          <img src="/logo.svg" alt="MiaASD" className="w-10 h-10 rounded-xl shrink-0" />
           <div>
             <h1 className="text-xl font-bold text-slate-900">Benvenuto in MiaASD</h1>
             <p className="text-sm text-slate-500">Configura la tua società in 30 secondi</p>
@@ -140,9 +137,7 @@ export function LoginPage({ onDone }: { onDone: () => void }) {
     <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50">
       <div className="w-full max-w-sm bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
+          <img src="/logo.svg" alt="MiaASD" className="w-10 h-10 rounded-xl shrink-0" />
           <div>
             <h1 className="text-xl font-bold text-slate-900">MiaASD</h1>
             <p className="text-sm text-slate-500">Accedi al gestionale</p>
@@ -219,9 +214,7 @@ export function AcceptInvitePage({ token }: { token: string }) {
     <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50">
       <div className="w-full max-w-sm bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
+          <img src="/logo.svg" alt="MiaASD" className="w-10 h-10 rounded-xl shrink-0" />
           <div>
             <h1 className="text-lg font-bold text-slate-900">{info?.org_name || 'MiaASD'}</h1>
             <p className="text-xs text-slate-500">Attiva il tuo account</p>

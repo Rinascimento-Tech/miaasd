@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MiaASD — Gestionale Open Source per ASD, SSD e Palestre</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%230C2437'/%3E%3Cpath d='M25 50.5L40 67.5V97a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3V50.5z' fill='%23fff'/%3E%3Cpath d='M103 50.5L88 67.5V97a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3V50.5z' fill='%23fff'/%3E%3Cpath d='M25.5 39c-1.2 0-1.8 1.4-1 2.3l37.6 42.8c1 1.1 2.8 1.1 3.8 0l37.6-42.8c.8-.9.2-2.3-1-2.3H90.2c-.8 0-1.6.3-2.1 1L64 67.4 39.9 40c-.5-.7-1.3-1-2.1-1H25.5z' fill='%23059669'/%3E%3Ccircle cx='64' cy='39' r='10.5' fill='%23059669'/%3E%3C/svg%3E">
   <meta name="description" content="Gestionale open source per associazioni e società sportive dilettantistiche italiane: tesseramenti, certificati medici, quote, 730, iscrizioni online, presenze QR e portale soci. Gratis self-hosted o in Cloud senza lock-in.">
   <style>
     :root {
@@ -51,10 +52,9 @@
       text-decoration: none; font-weight: 800; font-size: 18px; letter-spacing: -0.02em;
     }
     .brand-mark {
-      width: 34px; height: 34px; border-radius: 10px;
-      background: var(--emerald); color: #fff;
+      width: 36px; height: 36px; border-radius: 9px;
       display: inline-flex; align-items: center; justify-content: center;
-      font-weight: 800; font-size: 16px;
+      flex-shrink: 0;
     }
     .nav-links { display: flex; align-items: center; gap: 24px; font-size: 14px; font-weight: 500; color: var(--muted); }
     .nav-links a { text-decoration: none; }
@@ -261,7 +261,13 @@
   <header class="nav">
     <div class="container nav-inner">
       <a class="brand" href="#">
-        <span class="brand-mark">M</span>
+        <svg class="brand-mark" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+          <rect width="128" height="128" rx="28" fill="#0C2437"/>
+          <path d="M25 50.5L40 67.5V97C40 98.6569 38.6569 100 37 100H28C26.3431 100 25 98.6569 25 97V50.5Z" fill="#FFFFFF"/>
+          <path d="M103 50.5L88 67.5V97C88 98.6569 89.3431 100 91 100H100C101.657 100 103 98.6569 103 97V50.5Z" fill="#FFFFFF"/>
+          <path d="M25.5 39C24.3 39 23.7 40.4 24.5 41.3L62.1 84.1C63.1 85.2 64.9 85.2 65.9 84.1L103.5 41.3C104.3 40.4 103.7 39 102.5 39H90.2C89.4 39 88.6 39.3 88.1 40L64 67.4L39.9 40C39.4 39.3 38.6 39 37.8 39H25.5Z" fill="#059669"/>
+          <circle cx="64" cy="39" r="10.5" fill="#059669"/>
+        </svg>
         <span>MiaASD</span>
       </a>
       <nav class="nav-links" aria-label="Navigazione principale">

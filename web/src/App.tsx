@@ -11,7 +11,6 @@ import {
   FileText,
   Megaphone,
   LogOut,
-  ShieldCheck,
   Menu,
 } from 'lucide-react'
 import { apiFetch, type CloudSubscription, type MeResponse } from './lib/api'
@@ -182,9 +181,7 @@ function AuthenticatedApp() {
       >
         <div className="p-5 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
+            <img src="/logo.svg" alt="MiaASD" className="w-8 h-8 rounded-lg shrink-0" />
             <div className="min-w-0">
               <div className="font-bold text-slate-900 truncate">{me.org_name}</div>
               <div className="text-xs text-emerald-700 font-medium">
