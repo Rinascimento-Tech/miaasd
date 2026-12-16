@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Richiedi l'accesso — MiaASD</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%230C2437'/%3E%3Cpath d='M25 50.5L40 67.5V97a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3V50.5z' fill='%23fff'/%3E%3Cpath d='M103 50.5L88 67.5V97a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3V50.5z' fill='%23fff'/%3E%3Cpath d='M25.5 39c-1.2 0-1.8 1.4-1 2.3l37.6 42.8c1 1.1 2.8 1.1 3.8 0l37.6-42.8c.8-.9.2-2.3-1-2.3H90.2c-.8 0-1.6.3-2.1 1L64 67.4 39.9 40c-.5-.7-1.3-1-2.1-1H25.5z' fill='%23059669'/%3E%3Ccircle cx='64' cy='39' r='10.5' fill='%23059669'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --navy: #0c2437;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --emerald: #059669;
+      --emerald-dark: #047857;
+      --emerald-soft: #ecfdf5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+    }
+    .card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+      padding: 32px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .header h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .header p {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .intro {
+      margin: 0 0 20px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .field { margin-bottom: 14px; }
+    label.field-label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+      margin-bottom: 5px;
+    }
+    input[type="text"],
+    input[type="email"],
+    textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid #cbd5e1;
+      font-size: 14px;
+      font-family: inherit;
+      color: var(--ink);
+      background: #fff;
+    }
+    textarea { resize: vertical; min-height: 68px; }
+    input:focus, textarea:focus {
+      outline: none;
+      border-color: var(--emerald);
+      box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.14);
+    }
+    .slug-preview {
+      margin: 5px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      word-break: break-all;
+    }
+    fieldset {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 16px 0 18px;
+    }
+    legend {
+      padding: 0 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .check-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 8px;
+      cursor: pointer;
+    }
+    .check-row:last-child { margin-bottom: 0; }
+    .check-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      margin: 2px 0 0;
+      accent-color: var(--emerald);
+      flex-shrink: 0;
+    }
+    .check-row a {
+      color: var(--emerald-dark);
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .check-row a:hover { text-decoration: underline; }
+    .btn {
+      width: 100%;
+      padding: 11px 16px;
+      border-radius: 10px;
+      border: 0;
+      background: var(--emerald);
+      color: #fff;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background .15s;
+    }
+    .btn:hover { background: var(--emerald-dark); }
+    .btn:disabled { opacity: 0.65; cursor: wait; }
+    .msg {
+      display: none;
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+    }
+    .msg.ok {
+      background: var(--emerald-soft);
+      color: #065f46;
+      border: 1px solid #a7f3d0;
+    }
+    .msg.err {
+      background: #fef2f2;
+      color: #991b1b;
+      border: 1px solid #fecaca;
+    }
+    .foot {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .foot a { color: var(--emerald-dark); text-decoration: none; font-weight: 600; }
+    .foot a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="header">
+      <svg width="42" height="42" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+        <rect width="128" height="128" rx="28" fill="#0C2437"/>
+        <path d="M25 50.5L40 67.5V97a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3V50.5z" fill="#fff"/>
+        <path d="M103 50.5L88 67.5V97a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3V50.5z" fill="#fff"/>
+        <path d="M25.5 39c-1.2 0-1.8 1.4-1 2.3l37.6 42.8c1 1.1 2.8 1.1 3.8 0l37.6-42.8c.8-.9.2-2.3-1-2.3H90.2c-.8 0-1.6.3-2.1 1L64 67.4 39.9 40c-.5-.7-1.3-1-2.1-1H25.5z" fill="#059669"/>
+        <circle cx="64" cy="39" r="10.5" fill="#059669"/>
+      </svg>
+      <div>
+        <h1>MiaASD Cloud</h1>
+        <p>Richiedi l'accesso</p>
+      </div>
+    </div>
+
+    <p class="intro">Compila i dati per richiedere lo spazio per la tua società. Un amministratore approva la richiesta prima dell'attivazione.</p>
+
+    <form id="register-form">
+      <div class="field">
+        <label class="field-label" for="club">Nome della società (ASD / SSD)</label>
+        <input type="text" id="club" required minlength="2" maxlength="120" placeholder="es. ASD Judo Firenze" autocomplete="organization">
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="slug">Sottodominio desiderato</label>
+        <input type="text" id="slug" required minlength="3" maxlength="40" placeholder="es. judo-firenze" pattern="[a-z0-9][a-z0-9-]{1,38}[a-z0-9]">
+        <div class="slug-preview" id="slug-preview">https://tuoclub.{{BASE_DOMAIN}}</div>
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="owner-name">Nome e cognome referente</label>
+        <input type="text" id="owner-name" required minlength="2" maxlength="120" placeholder="es. Mario Rossi" autocomplete="name">
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="email">Email referente</label>
+        <input type="email" id="email" required maxlength="200" placeholder="segreteria@tuoclub.it" autocomplete="email">
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="notes">Note (opzionale: sport, numero soci, telefono)</label>
+        <textarea id="notes" maxlength="500" placeholder="Es. Basket giovanile, ~120 tesserati"></textarea>
+      </div>
+
+      <fieldset>
+        <legend>Documenti legali</legend>
+        <label class="check-row">
+          <input type="checkbox" id="accept-tos" required>
+          <span>Accetto i <a href="/legal/tos" target="_blank" rel="noopener">Termini di Servizio</a></span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="accept-privacy" required>
+          <span>Accetto l'<a href="/legal/privacy" target="_blank" rel="noopener">Informativa Privacy</a></span>
+        </label>
+      </fieldset>
+
+      <div aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none">
+        <label for="website">Sito web</label>
+        <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+      </div>
+
+      <button class="btn" type="submit" id="submit-btn">Invia richiesta di accesso</button>
+    </form>
+
+    <div id="msg" class="msg" role="status" aria-live="polite"></div>
+
+    <div class="foot">
+      <a href="/">← Torna alla home</a>
+      <span>Zero lock-in · GNU AGPL-3.0</span>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const baseDomain = "{{BASE_DOMAIN}}";
+      const form = document.getElementById("register-form");
+      const clubInput = document.getElementById("club");
+      const slugInput = document.getElementById("slug");
+      const ownerNameInput = document.getElementById("owner-name");
+      const emailInput = document.getElementById("email");
+      const notesInput = document.getElementById("notes");
+      const tosInput = document.getElementById("accept-tos");
+      const privacyInput = document.getElementById("accept-privacy");
+      const websiteInput = document.getElementById("website");
+      const preview = document.getElementById("slug-preview");
+      const btn = document.getElementById("submit-btn");
+      const msg = document.getElementById("msg");
+
+      function hasLeadingZeroBits(bytes, bits) {
+        const full = bits >> 3;
+        const rem = bits & 7;
+        for (let i = 0; i < full; i++) {
+          if (bytes[i] !== 0) return false;
+        }
+        if (rem > 0) {
+          const mask = (0xff << (8 - rem)) & 0xff;
+          if ((bytes[full] & mask) !== 0) return false;
+        }
+        return true;
+      }
+
+      async function solveChallenge(ch) {
+        const enc = new TextEncoder();
+        for (let nonce = 0; nonce < 5000000; nonce++) {
+          const buf = await crypto.subtle.digest("SHA-256", enc.encode(ch.salt + ":" + nonce));
+          if (hasLeadingZeroBits(new Uint8Array(buf), ch.difficulty)) {
+            return {
+              salt: ch.salt,
+              expires: ch.expires,
+              difficulty: ch.difficulty,
+              sig: ch.sig,
+              nonce: nonce
+            };
+          }
+          if ((nonce & 2047) === 2047) {
+            await new Promise(function (res) { setTimeout(res, 0); });
+          }
+        }
+        throw new Error("Timeout verifica anti-bot");
+      }
+
+      let slugTouched = false;
+      function normalizeSlug(v) {
+        return v.toLowerCase()
+          .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 40);
+      }
+      function updatePreview() {
+        const s = normalizeSlug(slugInput.value) || "tuoclub";
+        preview.textContent = "https://" + s + "." + baseDomain;
+      }
+
+      clubInput.addEventListener("input", function () {
+        if (!slugTouched) {
+          slugInput.value = normalizeSlug(clubInput.value);
+          updatePreview();
+        }
+      });
+      slugInput.addEventListener("input", function () {
+        slugTouched = slugInput.value.trim().length > 0;
+        updatePreview();
+      });
+
+      form.addEventListener("submit", async function (e) {
+        e.preventDefault();
+        const slug = normalizeSlug(slugInput.value);
+        slugInput.value = slug;
+        updatePreview();
+
+        msg.style.display = "none";
+        msg.className = "msg";
+        btn.disabled = true;
+        const oldLabel = btn.textContent;
+        btn.textContent = "Verifica anti-bot in corso...";
+
+        try {
+          const chRes = await fetch("/api/cloud/challenge", { cache: "no-store" });
+          const ch = await chRes.json().catch(function () { return null; });
+          if (!chRes.ok || !ch || !ch.salt) {
+            throw new Error((ch && ch.error) || "Impossibile avviare la verifica anti-bot");
+          }
+          const solved = await solveChallenge(ch);
+          btn.textContent = "Invio richiesta...";
+
+          const r = await fetch("/api/cloud/signup", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              club_name: clubInput.value.trim(),
+              slug: slug,
+              owner_name: ownerNameInput.value.trim(),
+              owner_email: emailInput.value.trim(),
+              notes: notesInput.value.trim(),
+              accept_tos: tosInput.checked,
+              accept_privacy: privacyInput.checked,
+              website: websiteInput ? websiteInput.value : "",
+              challenge: solved
+            })
+          });
+          const d = await r.json().catch(function () { return {}; });
+          msg.style.display = "block";
+          if (r.ok) {
+            msg.className = "msg ok";
+            msg.textContent = d.message || "Richiesta inviata! Un amministratore la verificherà a breve.";
+            form.reset();
+            slugTouched = false;
+            updatePreview();
+          } else {
+            msg.className = "msg err";
+            msg.textContent = d.error || "Impossibile inviare la richiesta. Controlla i dati e riprova.";
+          }
+        } catch (err) {
+          msg.style.display = "block";
+          msg.className = "msg err";
+          msg.textContent = (err && err.message) || "Errore di rete. Riprova tra poco.";
+        } finally {
+          btn.disabled = false;
+          btn.textContent = oldLabel;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,17 +47,33 @@ func isValidSignupSlug(slug string) bool {
 }
 
 const (
-	DefaultSaaSTrialDays   = 30
-	DefaultPoWDifficulty   = 16
-	MaxSignupsPerIPPerHour = 3
-	MaxSignupsGlobalPerDay = 20
+	DefaultSaaSTrialDays        = 30
+	DefaultPoWDifficulty        = 16
+	MaxSignupsPerIPPerHour      = 3
+	MaxSignupsGlobalPerDay      = 20
+	MaxAdminLoginAttemptsPer15m = 10
+	adminSessionCookieName      = "miaasd_cloud_admin"
+	adminSessionTTL             = 7 * 24 * time.Hour
 )
 
-// TenantRecord tracks SaaS subscription & trial metadata per club (persisted in tenants.json).
+const (
+	ApprovalPending  = "pending"
+	ApprovalApproved = "approved"
+	ApprovalRejected = "rejected"
+)
+
+// TenantRecord tracks SaaS subscription, approval, & trial metadata per club (persisted in tenants.json).
 type TenantRecord struct {
 	Slug                 string    `json:"slug"`
 	ClubName             string    `json:"club_name"`
+	OwnerName            string    `json:"owner_name,omitempty"`
 	OwnerEmail           string    `json:"owner_email"`
+	Notes                string    `json:"notes,omitempty"`
+	ApprovalStatus       string    `json:"approval_status,omitempty"` // "" or "approved" | "pending" | "rejected"
+	ApprovedAt           time.Time `json:"approved_at,omitempty"`
+	RejectedAt           time.Time `json:"rejected_at,omitempty"`
+	RejectionReason      string    `json:"rejection_reason,omitempty"`
+	AcceptedTermsAt      time.Time `json:"accepted_terms_at,omitempty"`
 	Plan                 string    `json:"plan"` // saas_trial | saas_monthly | saas_yearly
 	CreatedAt            time.Time `json:"created_at"`
 	TrialExpiresAt       time.Time `json:"trial_expires_at"`
@@ -66,7 +83,18 @@ type TenantRecord struct {
 	StripeSubscriptionID string    `json:"stripe_subscription_id,omitempty"`
 }
 
+// IsApproved reports whether the tenant has been approved (empty ApprovalStatus is treated as approved for backward compatibility).
+func (tr TenantRecord) IsApproved() bool {
+	return tr.ApprovalStatus == "" || tr.ApprovalStatus == ApprovalApproved
+}
+
 func (tr TenantRecord) EffectiveStatus(now time.Time) string {
+	if tr.ApprovalStatus == ApprovalPending {
+		return ApprovalPending
+	}
+	if tr.ApprovalStatus == ApprovalRejected {
+		return ApprovalRejected
+	}
 	if tr.Suspended {
 		return "suspended"
 	}
@@ -103,6 +131,7 @@ type TenantManager struct {
 	AdminToken    string
 	WebhookSecret string
 	Stripe        StripeConfig
+	Mailer        CloudMailer
 	PowDifficulty int
 
 	mu               sync.RWMutex
@@ -110,6 +139,7 @@ type TenantManager struct {
 	records          map[string]TenantRecord
 	signupMu         sync.Mutex
 	signupHits       map[string][]time.Time
+	adminLoginHits   map[string][]time.Time
 	globalSignupHits []time.Time
 	powSecret        []byte
 	powUsed          map[string]time.Time
@@ -135,14 +165,16 @@ func NewTenantManager(baseDir, baseDomain, adminToken string, spaHandler http.Ha
 		BaseDomain:    strings.ToLower(strings.TrimSpace(baseDomain)),
 		SPAHandler:    spaHandler,
 		AdminToken:    adminToken,
-		WebhookSecret: os.Getenv("CLOUD_WEBHOOK_SECRET"),
-		Stripe:        StripeConfigFromEnv(),
-		PowDifficulty: DefaultPoWDifficulty,
-		tenants:       map[string]*tenantHandle{},
-		records:       map[string]TenantRecord{},
-		signupHits:    map[string][]time.Time{},
-		powSecret:     powSecret,
-		powUsed:       map[string]time.Time{},
+		WebhookSecret:  os.Getenv("CLOUD_WEBHOOK_SECRET"),
+		Stripe:         StripeConfigFromEnv(),
+		Mailer:         CloudMailerFromEnv(),
+		PowDifficulty:  DefaultPoWDifficulty,
+		tenants:        map[string]*tenantHandle{},
+		records:        map[string]TenantRecord{},
+		signupHits:     map[string][]time.Time{},
+		adminLoginHits: map[string][]time.Time{},
+		powSecret:      powSecret,
+		powUsed:        map[string]time.Time{},
 	}
 	tm.loadRecords()
 	return tm, nil
@@ -265,6 +297,8 @@ func (tm *TenantManager) getOrOpen(slug string) (*tenantHandle, error) {
 		now := time.Now().UTC()
 		tm.records[slug] = TenantRecord{
 			Slug:           slug,
+			ApprovalStatus: ApprovalApproved,
+			ApprovedAt:     now,
 			Plan:           "saas_trial",
 			CreatedAt:      now,
 			TrialExpiresAt: now.AddDate(0, 0, DefaultSaaSTrialDays),
@@ -475,6 +509,14 @@ func (tm *TenantManager) verifyPoWChallenge(sub powSubmission) error {
 	return nil
 }
 
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
 func (tm *TenantManager) allowSignup(r *http.Request) bool {
 	ip := clientIPFromRequest(r)
 	now := time.Now().UTC()
@@ -520,7 +562,25 @@ func (tm *TenantManager) allowSignup(r *http.Request) bool {
 		return false
 	}
 	tm.signupHits[ip] = append(kept, now)
-	tm.globalSignupHits = append(tm.globalSignupHits, now)
+	return true
+}
+
+func (tm *TenantManager) recordGlobalSignup() bool {
+	now := time.Now().UTC()
+	dayCutoff := now.Add(-24 * time.Hour)
+	tm.signupMu.Lock()
+	defer tm.signupMu.Unlock()
+	keptGlobal := tm.globalSignupHits[:0]
+	for _, ts := range tm.globalSignupHits {
+		if ts.After(dayCutoff) {
+			keptGlobal = append(keptGlobal, ts)
+		}
+	}
+	if len(keptGlobal) >= MaxSignupsGlobalPerDay {
+		tm.globalSignupHits = keptGlobal
+		return false
+	}
+	tm.globalSignupHits = append(keptGlobal, now)
 	return true
 }
 
@@ -546,10 +606,10 @@ func (tm *TenantManager) tenantExists(slug string) bool {
 		return false
 	}
 	tm.mu.RLock()
-	_, ok := tm.records[slug]
+	rec, ok := tm.records[slug]
 	tm.mu.RUnlock()
 	if ok {
-		return true
+		return rec.IsApproved()
 	}
 	_, err := os.Stat(filepath.Join(tm.tenantDir(slug), "miaasd.db"))
 	return err == nil
@@ -697,9 +757,20 @@ func (tm *TenantManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if slug == "" {
-		// Root domain SaaS landing & self-service 30-day trial signup page
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, strings.ReplaceAll(saasLandingHTML, "{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain)))
+		switch r.URL.Path {
+		case "/register":
+			_, _ = io.WriteString(w, strings.ReplaceAll(saasRegisterHTML, "{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain)))
+		case "/admin":
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = io.WriteString(w, strings.ReplaceAll(saasAdminHTML, "{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain)))
+		case "/legal/tos":
+			_, _ = io.WriteString(w, renderLegalPage("Termini di Servizio", tm.BaseDomain, legalTosBodyHTML))
+		case "/legal/privacy":
+			_, _ = io.WriteString(w, renderLegalPage("Informativa Privacy", tm.BaseDomain, legalPrivacyBodyHTML))
+		default:
+			_, _ = io.WriteString(w, strings.ReplaceAll(saasLandingHTML, "{{BASE_DOMAIN}}", html.EscapeString(tm.BaseDomain)))
+		}
 		return
 	}
 
@@ -748,18 +819,22 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Public self-service SaaS signup (30-day free trial, no credit card)
+	// Public access request (pending admin approval before tenant provisioning)
 	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/signup" {
 		if !tm.allowSignup(r) {
 			http.Error(w, `{"error":"Troppe richieste, riprova più tardi"}`, http.StatusTooManyRequests)
 			return
 		}
 		var req struct {
-			Slug       string        `json:"slug"`
-			ClubName   string        `json:"club_name"`
-			OwnerEmail string        `json:"owner_email"`
-			Website    string        `json:"website"`
-			Challenge  powSubmission `json:"challenge"`
+			Slug          string        `json:"slug"`
+			ClubName      string        `json:"club_name"`
+			OwnerName     string        `json:"owner_name"`
+			OwnerEmail    string        `json:"owner_email"`
+			Notes         string        `json:"notes"`
+			AcceptTos     bool          `json:"accept_tos"`
+			AcceptPrivacy bool          `json:"accept_privacy"`
+			Website       string        `json:"website"`
+			Challenge     powSubmission `json:"challenge"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
 			http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
@@ -774,9 +849,22 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
 			return
 		}
+		if !tm.recordGlobalSignup() {
+			http.Error(w, `{"error":"Troppe richieste oggi, riprova domani"}`, http.StatusTooManyRequests)
+			return
+		}
+		if !req.AcceptTos || !req.AcceptPrivacy {
+			http.Error(w, `{"error":"Devi accettare i Termini di Servizio e l'Informativa Privacy"}`, http.StatusBadRequest)
+			return
+		}
 		clubName := strings.TrimSpace(req.ClubName)
 		if len(clubName) < 2 || len(clubName) > 120 {
 			http.Error(w, `{"error":"Inserisci il nome della società (2-120 caratteri)"}`, http.StatusBadRequest)
+			return
+		}
+		ownerName := strings.TrimSpace(req.OwnerName)
+		if len(ownerName) > 120 {
+			http.Error(w, `{"error":"Il nome del referente è troppo lungo (max 120 caratteri)"}`, http.StatusBadRequest)
 			return
 		}
 		ownerEmail := strings.ToLower(strings.TrimSpace(req.OwnerEmail))
@@ -784,6 +872,7 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			http.Error(w, `{"error":"Inserisci un indirizzo email valido"}`, http.StatusBadRequest)
 			return
 		}
+		notes := truncateRunes(strings.TrimSpace(req.Notes), 500)
 		slug := strings.ToLower(strings.TrimSpace(req.Slug))
 		if !isValidSignupSlug(slug) {
 			http.Error(w, `{"error":"Sottodominio non valido o riservato (usa 3-40 caratteri: lettere minuscole, numeri e trattini)"}`, http.StatusBadRequest)
@@ -791,39 +880,77 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 		}
 		now := time.Now().UTC()
 		rec := TenantRecord{
-			Slug:           slug,
-			ClubName:       clubName,
-			OwnerEmail:     ownerEmail,
-			Plan:           "saas_trial",
-			CreatedAt:      now,
-			TrialExpiresAt: now.AddDate(0, 0, DefaultSaaSTrialDays),
+			Slug:            slug,
+			ClubName:        clubName,
+			OwnerName:       ownerName,
+			OwnerEmail:      ownerEmail,
+			Notes:           notes,
+			ApprovalStatus:  ApprovalPending,
+			AcceptedTermsAt: now,
+			Plan:            "saas_trial",
+			CreatedAt:       now,
 		}
 		tm.mu.Lock()
-		if _, exists := tm.records[slug]; exists {
+		_, existsInMem := tm.records[slug]
+		_, errDisk := os.Stat(filepath.Join(tm.tenantDir(slug), "miaasd.db"))
+		if existsInMem || errDisk == nil {
 			tm.mu.Unlock()
-			http.Error(w, `{"error":"Questo sottodominio è già in uso"}`, http.StatusConflict)
+			http.Error(w, `{"error":"Questo sottodominio è già in uso o in attesa di approvazione"}`, http.StatusConflict)
 			return
 		}
 		tm.records[slug] = rec
-		_ = tm.saveRecordsLocked()
-		tm.mu.Unlock()
-
-		if _, err := tm.getOrOpen(slug); err != nil {
-			tm.mu.Lock()
+		if err := tm.saveRecordsLocked(); err != nil {
 			delete(tm.records, slug)
-			_ = tm.saveRecordsLocked()
 			tm.mu.Unlock()
-			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+			http.Error(w, `{"error":"Impossibile salvare la richiesta, riprova più tardi"}`, http.StatusInternalServerError)
 			return
 		}
+		tm.mu.Unlock()
 
-		w.WriteHeader(http.StatusCreated)
+		tm.Mailer.NotifyAdminNewRequest(rec, tm.BaseDomain)
+
+		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"slug":             slug,
-			"url":              fmt.Sprintf("https://%s.%s", slug, tm.BaseDomain),
-			"status":           "trial",
-			"trial_expires_at": rec.TrialExpiresAt.Format(time.RFC3339),
+			"slug":    slug,
+			"status":  ApprovalPending,
+			"message": "Richiesta inviata! Un amministratore approverà il tuo spazio prima del primo accesso.",
 		})
+		return
+	}
+
+	// Admin cookie session login / logout
+	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/admin/login" {
+		if strings.TrimSpace(tm.AdminToken) == "" {
+			http.Error(w, `{"error":"admin token not configured"}`, http.StatusServiceUnavailable)
+			return
+		}
+		if !tm.allowAdminLogin(r) {
+			http.Error(w, `{"error":"Troppi tentativi, riprova tra 15 minuti"}`, http.StatusTooManyRequests)
+			return
+		}
+		var req struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+			return
+		}
+		got := strings.TrimSpace(req.Token)
+		if len(got) != len(tm.AdminToken) || subtle.ConstantTimeCompare([]byte(got), []byte(tm.AdminToken)) != 1 {
+			http.Error(w, `{"error":"Token amministratore non valido"}`, http.StatusUnauthorized)
+			return
+		}
+		tm.setAdminCookie(w, r)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/cloud/admin/logout" {
+		if !tm.checkAdminCSRF(r) {
+			http.Error(w, `{"error":"CSRF check failed"}`, http.StatusForbidden)
+			return
+		}
+		tm.clearAdminCookie(w, r)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		return
 	}
 
@@ -899,19 +1026,33 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Admin-authenticated control plane endpoints (fail-closed)
+	// Admin-authenticated control plane endpoints (Bearer token or signed HttpOnly cookie, fail-closed)
 	if strings.TrimSpace(tm.AdminToken) == "" {
 		http.Error(w, `{"error":"admin token not configured"}`, http.StatusServiceUnavailable)
 		return
 	}
-	wantAuth := "Bearer " + tm.AdminToken
-	gotAuth := r.Header.Get("Authorization")
-	if len(gotAuth) != len(wantAuth) || subtle.ConstantTimeCompare([]byte(gotAuth), []byte(wantAuth)) != 1 {
+	usedBearer, authed := tm.authenticateAdmin(r)
+	if !authed {
 		http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
+	if !usedBearer && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		if !tm.checkAdminCSRF(r) {
+			http.Error(w, `{"error":"CSRF check failed"}`, http.StatusForbidden)
+			return
+		}
+	}
 
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/cloud/admin/me":
+		_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": true, "base_domain": tm.BaseDomain})
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/cloud/admin/tenants":
+		tm.handleAdminListTenants(w, r)
+
+	case strings.HasPrefix(r.URL.Path, "/api/cloud/admin/tenants/"):
+		tm.handleAdminTenantAction(w, r)
+
 	case r.Method == http.MethodPost && r.URL.Path == "/api/cloud/tenants":
 		var req struct {
 			Slug string `json:"slug"`
@@ -925,6 +1066,21 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
 			return
 		}
+		// Ensure an existing pending/rejected record is promoted to approved when provisioned by admin
+		tm.mu.Lock()
+		if rec, ok := tm.records[slug]; ok && !rec.IsApproved() {
+			now := time.Now().UTC()
+			rec.ApprovalStatus = ApprovalApproved
+			rec.ApprovedAt = now
+			rec.RejectedAt = time.Time{}
+			rec.RejectionReason = ""
+			if rec.TrialExpiresAt.IsZero() {
+				rec.TrialExpiresAt = now.AddDate(0, 0, DefaultSaaSTrialDays)
+			}
+			tm.records[slug] = rec
+			_ = tm.saveRecordsLocked()
+		}
+		tm.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"slug": slug,
@@ -994,3 +1150,349 @@ func (tm *TenantManager) handleControlPlane(w http.ResponseWriter, r *http.Reque
 
 //go:embed landing.html
 var saasLandingHTML string
+
+//go:embed register.html
+var saasRegisterHTML string
+
+//go:embed admin.html
+var saasAdminHTML string
+
+func (tm *TenantManager) signAdminSession(exp int64) string {
+	mac := hmac.New(sha256.New, []byte(tm.AdminToken))
+	mac.Write([]byte(fmt.Sprintf("cloud-admin|%d", exp)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (tm *TenantManager) authenticateAdmin(r *http.Request) (usedBearer bool, ok bool) {
+	if strings.TrimSpace(tm.AdminToken) == "" {
+		return false, false
+	}
+	wantAuth := "Bearer " + tm.AdminToken
+	gotAuth := r.Header.Get("Authorization")
+	if len(gotAuth) == len(wantAuth) && subtle.ConstantTimeCompare([]byte(gotAuth), []byte(wantAuth)) == 1 {
+		return true, true
+	}
+	cookie, err := r.Cookie(adminSessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return false, false
+	}
+	parts := strings.SplitN(cookie.Value, ".", 2)
+	if len(parts) != 2 {
+		return false, false
+	}
+	exp, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || time.Now().UTC().Unix() > exp {
+		return false, false
+	}
+	expected := tm.signAdminSession(exp)
+	return false, hmac.Equal([]byte(parts[1]), []byte(expected))
+}
+
+func (tm *TenantManager) checkAdminCSRF(r *http.Request) bool {
+	// Require non-simple custom header (cannot be forged cross-origin without CORS preflight)
+	if r.Header.Get("X-Requested-With") != "MiaASD-Admin" {
+		return false
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		return false
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && r.Host != "" {
+		allowedHTTP := "http://" + r.Host
+		allowedHTTPS := "https://" + r.Host
+		if !strings.EqualFold(origin, allowedHTTPS) && !strings.EqualFold(origin, allowedHTTP) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSecureRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+func (tm *TenantManager) setAdminCookie(w http.ResponseWriter, r *http.Request) {
+	exp := time.Now().UTC().Add(adminSessionTTL).Unix()
+	val := fmt.Sprintf("%d.%s", exp, tm.signAdminSession(exp))
+	http.SetCookie(w, &http.Cookie{
+		Name:     adminSessionCookieName,
+		Value:    val,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isSecureRequest(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(adminSessionTTL.Seconds()),
+	})
+}
+
+func (tm *TenantManager) clearAdminCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     adminSessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isSecureRequest(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
+}
+
+func (tm *TenantManager) allowAdminLogin(r *http.Request) bool {
+	ip := clientIPFromRequest(r)
+	now := time.Now().UTC()
+	cutoff := now.Add(-15 * time.Minute)
+	tm.signupMu.Lock()
+	defer tm.signupMu.Unlock()
+	if len(tm.adminLoginHits) > 5000 {
+		for k, hits := range tm.adminLoginHits {
+			kept := hits[:0]
+			for _, ts := range hits {
+				if ts.After(cutoff) {
+					kept = append(kept, ts)
+				}
+			}
+			if len(kept) == 0 {
+				delete(tm.adminLoginHits, k)
+			} else {
+				tm.adminLoginHits[k] = kept
+			}
+		}
+	}
+	kept := tm.adminLoginHits[ip][:0]
+	for _, ts := range tm.adminLoginHits[ip] {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= MaxAdminLoginAttemptsPer15m {
+		tm.adminLoginHits[ip] = kept
+		return false
+	}
+	tm.adminLoginHits[ip] = append(kept, now)
+	return true
+}
+
+func (tm *TenantManager) handleAdminListTenants(w http.ResponseWriter, _ *http.Request) {
+	now := time.Now().UTC()
+	tm.mu.RLock()
+	list := make([]TenantRecord, 0, len(tm.records))
+	for _, r := range tm.records {
+		list = append(list, r)
+	}
+	tm.mu.RUnlock()
+
+	sort.Slice(list, func(i, j int) bool {
+		// Pending first, then newest created first
+		pi := list[i].ApprovalStatus == ApprovalPending
+		pj := list[j].ApprovalStatus == ApprovalPending
+		if pi != pj {
+			return pi
+		}
+		return list[i].CreatedAt.After(list[j].CreatedAt)
+	})
+
+	type item struct {
+		TenantRecord
+		EffectiveStatus string `json:"effective_status"`
+		DaysRemaining   int    `json:"days_remaining"`
+		URL             string `json:"url"`
+	}
+	counts := map[string]int{
+		"pending":   0,
+		"approved":  0,
+		"suspended": 0,
+		"rejected":  0,
+		"total":     len(list),
+	}
+	out := make([]item, 0, len(list))
+	for _, rec := range list {
+		st := rec.EffectiveStatus(now)
+		switch st {
+		case ApprovalPending:
+			counts["pending"]++
+		case ApprovalRejected:
+			counts["rejected"]++
+		case "suspended":
+			counts["suspended"]++
+		default:
+			counts["approved"]++
+		}
+		out = append(out, item{
+			TenantRecord:    rec,
+			EffectiveStatus: st,
+			DaysRemaining:   rec.DaysRemaining(now),
+			URL:             fmt.Sprintf("https://%s.%s", rec.Slug, tm.BaseDomain),
+		})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"tenants": out,
+		"counts":  counts,
+	})
+}
+
+func (tm *TenantManager) handleAdminTenantAction(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/cloud/admin/tenants/")
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	slug := strings.ToLower(strings.TrimSpace(parts[0]))
+	if !validSlugRe.MatchString(slug) {
+		http.Error(w, `{"error":"slug non valido"}`, http.StatusBadRequest)
+		return
+	}
+
+	// DELETE /api/cloud/admin/tenants/<slug> (only for pending or rejected requests)
+	if r.Method == http.MethodDelete && len(parts) == 1 {
+		tm.mu.Lock()
+		rec, ok := tm.records[slug]
+		if !ok {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Richiesta non trovata"}`, http.StatusNotFound)
+			return
+		}
+		if rec.IsApproved() {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Non puoi eliminare uno spazio già approvato dal pannello; usa Sospendi"}`, http.StatusConflict)
+			return
+		}
+		delete(tm.records, slug)
+		if err := tm.saveRecordsLocked(); err != nil {
+			tm.records[slug] = rec
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Errore salvataggio"}`, http.StatusInternalServerError)
+			return
+		}
+		tm.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "deleted": slug})
+		return
+	}
+
+	if r.Method != http.MethodPost || len(parts) != 2 {
+		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+	action := parts[1]
+	now := time.Now().UTC()
+
+	switch action {
+	case "approve":
+		tm.mu.Lock()
+		prev, ok := tm.records[slug]
+		if !ok {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Richiesta non trovata"}`, http.StatusNotFound)
+			return
+		}
+		wasApproved := prev.IsApproved()
+		rec := prev
+		rec.ApprovalStatus = ApprovalApproved
+		rec.ApprovedAt = now
+		rec.RejectedAt = time.Time{}
+		rec.RejectionReason = ""
+		rec.Suspended = false
+		if rec.TrialExpiresAt.IsZero() {
+			rec.TrialExpiresAt = now.AddDate(0, 0, DefaultSaaSTrialDays)
+		}
+		tm.records[slug] = rec
+		if err := tm.saveRecordsLocked(); err != nil {
+			tm.records[slug] = prev
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Errore salvataggio"}`, http.StatusInternalServerError)
+			return
+		}
+		tm.mu.Unlock()
+
+		if _, err := tm.getOrOpen(slug); err != nil {
+			tm.mu.Lock()
+			tm.records[slug] = prev
+			_ = tm.saveRecordsLocked()
+			tm.mu.Unlock()
+			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusInternalServerError)
+			return
+		}
+		if !wasApproved {
+			tm.Mailer.NotifyRequesterApproved(rec, tm.BaseDomain)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":               true,
+			"slug":             slug,
+			"status":           rec.EffectiveStatus(now),
+			"url":              fmt.Sprintf("https://%s.%s", slug, tm.BaseDomain),
+			"trial_expires_at": rec.TrialExpiresAt.Format(time.RFC3339),
+		})
+
+	case "reject":
+		var body struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+		reason := truncateRunes(strings.TrimSpace(body.Reason), 300)
+		tm.mu.Lock()
+		prev, ok := tm.records[slug]
+		if !ok {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Richiesta non trovata"}`, http.StatusNotFound)
+			return
+		}
+		if prev.IsApproved() {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Lo spazio è già approvato; usa Sospendi anziché Rifiuta"}`, http.StatusConflict)
+			return
+		}
+		rec := prev
+		rec.ApprovalStatus = ApprovalRejected
+		rec.RejectedAt = now
+		rec.RejectionReason = reason
+		tm.records[slug] = rec
+		if err := tm.saveRecordsLocked(); err != nil {
+			tm.records[slug] = prev
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Errore salvataggio"}`, http.StatusInternalServerError)
+			return
+		}
+		tm.mu.Unlock()
+
+		tm.Mailer.NotifyRequesterRejected(rec, reason)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":     true,
+			"slug":   slug,
+			"status": ApprovalRejected,
+		})
+
+	case "suspend", "unsuspend":
+		tm.mu.Lock()
+		prev, ok := tm.records[slug]
+		if !ok {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Spazio non trovato"}`, http.StatusNotFound)
+			return
+		}
+		if !prev.IsApproved() {
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Puoi sospendere solo spazi approvati"}`, http.StatusConflict)
+			return
+		}
+		rec := prev
+		rec.Suspended = (action == "suspend")
+		tm.records[slug] = rec
+		if err := tm.saveRecordsLocked(); err != nil {
+			tm.records[slug] = prev
+			tm.mu.Unlock()
+			http.Error(w, `{"error":"Errore salvataggio"}`, http.StatusInternalServerError)
+			return
+		}
+		tm.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":     true,
+			"slug":   slug,
+			"status": rec.EffectiveStatus(now),
+		})
+
+	default:
+		http.NotFound(w, r)
+	}
+}

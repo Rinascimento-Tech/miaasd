@@ -217,6 +217,19 @@
     }
     .signup-card button { width: 100%; padding: 12px; font-size: 15px; }
     .signup-card button:disabled { opacity: 0.65; cursor: wait; }
+    .legal-box {
+      border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 2px 0 14px;
+    }
+    .legal-row {
+      display: flex; align-items: flex-start; gap: 8px; font-size: 12px; font-weight: 500;
+      color: var(--muted); margin: 0 0 6px; cursor: pointer;
+    }
+    .legal-row:last-child { margin-bottom: 0; }
+    .legal-row input[type="checkbox"] {
+      width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--emerald); flex-shrink: 0;
+    }
+    .legal-row a { color: var(--emerald-dark); font-weight: 600; text-decoration: none; }
+    .legal-row a:hover { text-decoration: underline; }
     .msg { font-size: 13px; padding: 12px; border-radius: 10px; margin-top: 12px; display: none; }
     .msg.ok { background: var(--emerald-soft); color: #065f46; border: 1px solid #a7f3d0; }
     .msg.err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
@@ -451,38 +464,52 @@
       <div class="container">
         <div class="signup-wrap">
           <div>
-            <div class="pill">Accesso anticipato · Cloud in lavorazione</div>
-            <h2>Prova MiaASD online in 30 secondi</h2>
+            <div class="pill">Accesso anticipato · Approvazione manuale</div>
+            <h2>Richiedi il tuo spazio MiaASD Cloud</h2>
             <p>
-              Crea subito uno spazio dedicato per la tua società sportiva. Nessuna carta di credito, nessuna installazione: ti basta scegliere il nome del sottodominio e iniziare la configurazione guidata.
+              Compila i dati per richiedere l'accesso per la tua società sportiva. Un amministratore approva la richiesta prima dell'attivazione, senza carta di credito e senza installazione.
             </p>
             <ul class="signup-points">
               <li>✓ Database SQLite isolato dedicato alla tua ASD</li>
-              <li>✓ Certificato HTTPS emesso automaticamente al primo accesso</li>
+              <li>✓ Certificato HTTPS emesso automaticamente all'attivazione</li>
               <li>✓ Esportazione completa dei dati sempre disponibile</li>
             </ul>
           </div>
 
           <div class="signup-card">
-            <h3>Crea il tuo spazio Cloud</h3>
-            <p class="sub">Accesso in anteprima gratuito · Nessuna carta richiesta</p>
+            <h3>Richiedi l'accesso</h3>
+            <p class="sub">Un amministratore approva la richiesta prima del primo accesso · <a href="/register" style="color:var(--emerald-dark);font-weight:600;text-decoration:none">Pagina dedicata →</a></p>
             <form id="signup-form">
               <label for="club">Nome della società (ASD / SSD)</label>
               <input required id="club" name="club" placeholder="es. ASD Pallavolo Firenze" autocomplete="organization">
 
               <label for="slug">Sottodominio desiderato</label>
-              <input required id="slug" name="slug" placeholder="es. pallavolo-firenze" pattern="[a-z0-9-]{3,40}" autocomplete="off">
+              <input required id="slug" name="slug" placeholder="es. pallavolo-firenze" pattern="[a-z0-9][a-z0-9-]{1,38}[a-z0-9]" autocomplete="off">
               <div class="slug-preview" id="slug-preview">https://tuoclub.{{BASE_DOMAIN}}</div>
+
+              <label for="owner-name">Nome e cognome referente</label>
+              <input required id="owner-name" name="owner_name" placeholder="es. Mario Rossi" autocomplete="name">
 
               <label for="email">Email della segreteria</label>
               <input required type="email" id="email" name="email" placeholder="segreteria@tuaasd.it" autocomplete="email">
+
+              <div class="legal-box">
+                <label class="legal-row">
+                  <input type="checkbox" id="accept-tos" required>
+                  <span>Accetto i <a href="/legal/tos" target="_blank" rel="noopener">Termini di Servizio</a></span>
+                </label>
+                <label class="legal-row">
+                  <input type="checkbox" id="accept-privacy" required>
+                  <span>Accetto l'<a href="/legal/privacy" target="_blank" rel="noopener">Informativa Privacy</a></span>
+                </label>
+              </div>
 
               <div aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none">
                 <label for="website">Sito web</label>
                 <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
               </div>
 
-              <button class="btn btn-primary" type="submit" id="submit-btn">Crea spazio su .{{BASE_DOMAIN}}</button>
+              <button class="btn btn-primary" type="submit" id="submit-btn">Invia richiesta su .{{BASE_DOMAIN}}</button>
             </form>
             <div id="msg" class="msg" role="status" aria-live="polite"></div>
           </div>
@@ -538,7 +565,10 @@
       const form = document.getElementById("signup-form");
       const clubInput = document.getElementById("club");
       const slugInput = document.getElementById("slug");
+      const ownerNameInput = document.getElementById("owner-name");
       const emailInput = document.getElementById("email");
+      const tosInput = document.getElementById("accept-tos");
+      const privacyInput = document.getElementById("accept-privacy");
       const websiteInput = document.getElementById("website");
       const preview = document.getElementById("slug-preview");
       const btn = document.getElementById("submit-btn");
@@ -620,7 +650,7 @@
             throw new Error((ch && ch.error) || "Impossibile avviare la verifica anti-bot");
           }
           const solved = await solveChallenge(ch);
-          btn.textContent = "Creazione in corso...";
+          btn.textContent = "Invio richiesta...";
 
           const r = await fetch("/api/cloud/signup", {
             method: "POST",
@@ -628,23 +658,25 @@
             body: JSON.stringify({
               club_name: clubInput.value.trim(),
               slug: slug,
+              owner_name: ownerNameInput ? ownerNameInput.value.trim() : "",
               owner_email: emailInput.value.trim(),
+              accept_tos: tosInput ? tosInput.checked : false,
+              accept_privacy: privacyInput ? privacyInput.checked : false,
               website: websiteInput ? websiteInput.value : "",
               challenge: solved
             })
           });
           const d = await r.json().catch(function () { return {}; });
           msg.style.display = "block";
-          if (r.ok && d.url) {
+          if (r.ok) {
             msg.className = "msg ok";
-            msg.textContent = "Spazio creato! Apri ora il tuo gestionale: ";
-            const a = document.createElement("a");
-            a.href = d.url;
-            a.textContent = d.url;
-            msg.appendChild(a);
+            msg.textContent = d.message || "Richiesta inviata! Un amministratore approverà il tuo spazio prima del primo accesso.";
+            form.reset();
+            slugTouched = false;
+            updatePreview();
           } else {
             msg.className = "msg err";
-            msg.textContent = d.error || "Impossibile creare lo spazio. Controlla il sottodominio e riprova.";
+            msg.textContent = d.error || "Impossibile inviare la richiesta. Controlla il sottodominio e riprova.";
           }
         } catch (err) {
           msg.style.display = "block";

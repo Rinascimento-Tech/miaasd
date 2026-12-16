@@ -113,19 +113,48 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 		t.Fatalf("expected imported tenant to have needs_setup=false")
 	}
 
-	// Self-service SaaS signup (30-day trial without admin token, with solved PoW)
+	// Public access request (pending admin approval, with solved PoW & legal consent)
 	pow := solveTestPoW(t, tm)
 	signupPayload, _ := json.Marshal(map[string]any{
-		"club_name":   "ASD Nuova",
-		"slug":        "asd-nuova",
-		"owner_email": "info@nuova.it",
-		"challenge":   pow,
+		"club_name":      "ASD Nuova",
+		"slug":           "asd-nuova",
+		"owner_name":     "Mario Rossi",
+		"owner_email":    "info@nuova.it",
+		"accept_tos":     true,
+		"accept_privacy": true,
+		"challenge":      pow,
 	})
 	signupReq := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(signupPayload))
 	signupRec := httptest.NewRecorder()
 	tm.ServeHTTP(signupRec, signupReq)
-	if signupRec.Code != http.StatusCreated {
+	if signupRec.Code != http.StatusAccepted {
 		t.Fatalf("saas signup = %d: %s", signupRec.Code, signupRec.Body.String())
+	}
+
+	// While pending, tenant must NOT be routable, must NOT pass tls-ask, and must NOT have a SQLite DB
+	pendReq := httptest.NewRequest(http.MethodGet, "http://asd-nuova.miaasd.org/api/status", nil)
+	pendReq.Host = "asd-nuova.miaasd.org"
+	pendRec := httptest.NewRecorder()
+	tm.ServeHTTP(pendRec, pendReq)
+	if pendRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for pending tenant, got %d", pendRec.Code)
+	}
+	pendTLS := httptest.NewRecorder()
+	tm.ServeHTTP(pendTLS, httptest.NewRequest(http.MethodGet, "/api/cloud/tls-ask?domain=asd-nuova.miaasd.org", nil))
+	if pendTLS.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on tls-ask for pending tenant, got %d", pendTLS.Code)
+	}
+	if _, err := os.Stat(filepath.Join(tm.tenantDir("asd-nuova"), "miaasd.db")); err == nil {
+		t.Fatalf("expected no SQLite DB to be provisioned while tenant is pending")
+	}
+
+	// Approve pending tenant via admin API -> provisions DB and activates 30-day trial
+	appReq := httptest.NewRequest(http.MethodPost, "/api/cloud/admin/tenants/asd-nuova/approve", nil)
+	appReq.Header.Set("Authorization", "Bearer admin-tok")
+	appRec := httptest.NewRecorder()
+	tm.ServeHTTP(appRec, appReq)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("approve tenant = %d: %s", appRec.Code, appRec.Body.String())
 	}
 
 	// Unknown subdomain must return 404 without auto-provisioning a DB
@@ -324,20 +353,196 @@ func TestCloudSignupAntiBot(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		p := solveTestPoW(t, tm)
 		body, _ := json.Marshal(map[string]any{
-			"club_name":   fmt.Sprintf("Club %d", i),
-			"slug":        fmt.Sprintf("club-xff-%d", i),
-			"owner_email": fmt.Sprintf("club%d@example.com", i),
-			"challenge":   p,
+			"club_name":      fmt.Sprintf("Club %d", i),
+			"slug":           fmt.Sprintf("club-xff-%d", i),
+			"owner_email":    fmt.Sprintf("club%d@example.com", i),
+			"accept_tos":     true,
+			"accept_privacy": true,
+			"challenge":      p,
 		})
 		r := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(body))
 		r.Header.Set("X-Forwarded-For", fmt.Sprintf("10.0.0.%d, 198.51.100.99", i+1))
 		w := httptest.NewRecorder()
 		tm.ServeHTTP(w, r)
-		if i < 3 && w.Code != http.StatusCreated {
-			t.Fatalf("signup %d = %d, want 201: %s", i, w.Code, w.Body.String())
+		if i < 3 && w.Code != http.StatusAccepted {
+			t.Fatalf("signup %d = %d, want 202: %s", i, w.Code, w.Body.String())
 		}
 		if i == 3 && w.Code != http.StatusTooManyRequests {
 			t.Fatalf("4th spoofed XFF signup = %d, want 429", w.Code)
+		}
+	}
+}
+
+func TestCloudApprovalGateAndAdminUI(t *testing.T) {
+	tm, err := NewTenantManager(t.TempDir(), "miaasd.org", "secret-admin-tok", nil)
+	if err != nil {
+		t.Fatalf("NewTenantManager: %v", err)
+	}
+	tm.PowDifficulty = 8
+
+	// 1. Legal consent checkboxes required
+	pow := solveTestPoW(t, tm)
+	noConsent, _ := json.Marshal(map[string]any{
+		"club_name":   "ASD NoConsent",
+		"slug":        "no-consent",
+		"owner_email": "nc@example.com",
+		"challenge":   pow,
+	})
+	w := httptest.NewRecorder()
+	tm.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(noConsent)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("missing legal consent = %d, want 400", w.Code)
+	}
+
+	// 2. Submit valid pending request
+	pow2 := solveTestPoW(t, tm)
+	reqBody, _ := json.Marshal(map[string]any{
+		"club_name":      "ASD Judo Test",
+		"slug":           "judo-test",
+		"owner_name":     "Laura Bianchi",
+		"owner_email":    "laura@judotest.it",
+		"notes":          "80 atleti",
+		"accept_tos":     true,
+		"accept_privacy": true,
+		"challenge":      pow2,
+	})
+	w = httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(reqBody))
+	r.Header.Set("X-Forwarded-For", "198.51.100.10")
+	tm.ServeHTTP(w, r)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("valid signup = %d: %s", w.Code, w.Body.String())
+	}
+
+	// 3. Duplicate pending slug rejected with 409
+	pow3 := solveTestPoW(t, tm)
+	dupBody, _ := json.Marshal(map[string]any{
+		"club_name":      "Altro Club",
+		"slug":           "judo-test",
+		"owner_email":    "altro@example.com",
+		"accept_tos":     true,
+		"accept_privacy": true,
+		"challenge":      pow3,
+	})
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest(http.MethodPost, "/api/cloud/signup", bytes.NewReader(dupBody))
+	r.Header.Set("X-Forwarded-For", "198.51.100.11")
+	tm.ServeHTTP(w, r)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("duplicate pending slug = %d, want 409", w.Code)
+	}
+
+	// 4. Admin login via cookie session
+	badLogin := httptest.NewRecorder()
+	tm.ServeHTTP(badLogin, httptest.NewRequest(http.MethodPost, "/api/cloud/admin/login", bytes.NewBufferString(`{"token":"wrong"}`)))
+	if badLogin.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong admin token = %d, want 401", badLogin.Code)
+	}
+	goodLogin := httptest.NewRecorder()
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/cloud/admin/login", bytes.NewBufferString(`{"token":"secret-admin-tok"}`))
+	loginReq.Header.Set("X-Forwarded-Proto", "https")
+	tm.ServeHTTP(goodLogin, loginReq)
+	if goodLogin.Code != http.StatusOK {
+		t.Fatalf("valid admin login = %d: %s", goodLogin.Code, goodLogin.Body.String())
+	}
+	cookies := goodLogin.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Name != adminSessionCookieName || !cookies[0].HttpOnly || !cookies[0].Secure {
+		t.Fatalf("expected Secure HttpOnly admin session cookie, got %+v", cookies)
+	}
+	adminCookie := cookies[0]
+
+	// 5. List tenants using admin cookie
+	listReq := httptest.NewRequest(http.MethodGet, "/api/cloud/admin/tenants", nil)
+	listReq.AddCookie(adminCookie)
+	listRec := httptest.NewRecorder()
+	tm.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("admin list = %d: %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Counts map[string]int `json:"counts"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if listResp.Counts["pending"] != 1 {
+		t.Fatalf("expected pending=1, got %+v", listResp.Counts)
+	}
+
+	// 6. CSRF check blocks cookie-authenticated mutation without X-Requested-With or with cross-subdomain Origin
+	csrfBad := httptest.NewRequest(http.MethodPost, "/api/cloud/admin/tenants/judo-test/reject", bytes.NewBufferString(`{}`))
+	csrfBad.AddCookie(adminCookie)
+	csrfRec := httptest.NewRecorder()
+	tm.ServeHTTP(csrfRec, csrfBad)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF header = %d, want 403", csrfRec.Code)
+	}
+	csrfOrigin := httptest.NewRequest(http.MethodPost, "https://miaasd.org/api/cloud/admin/tenants/judo-test/reject", bytes.NewBufferString(`{}`))
+	csrfOrigin.Host = "miaasd.org"
+	csrfOrigin.Header.Set("X-Requested-With", "MiaASD-Admin")
+	csrfOrigin.Header.Set("Origin", "https://evil-tenant.miaasd.org")
+	csrfOrigin.AddCookie(adminCookie)
+	csrfOriginRec := httptest.NewRecorder()
+	tm.ServeHTTP(csrfOriginRec, csrfOrigin)
+	if csrfOriginRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-subdomain Origin = %d, want 403", csrfOriginRec.Code)
+	}
+
+	// Reject request, then delete it to free slug
+	rejReq := httptest.NewRequest(http.MethodPost, "/api/cloud/admin/tenants/judo-test/reject", bytes.NewBufferString(`{"reason":"Dati incompleti"}`))
+	rejReq.Header.Set("X-Requested-With", "MiaASD-Admin")
+	rejReq.AddCookie(adminCookie)
+	rejRec := httptest.NewRecorder()
+	tm.ServeHTTP(rejRec, rejReq)
+	if rejRec.Code != http.StatusOK {
+		t.Fatalf("reject = %d: %s", rejRec.Code, rejRec.Body.String())
+	}
+	if tm.tenantExists("judo-test") {
+		t.Fatalf("rejected tenant must not exist for routing/TLS")
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/cloud/admin/tenants/judo-test", nil)
+	delReq.Header.Set("X-Requested-With", "MiaASD-Admin")
+	delReq.AddCookie(adminCookie)
+	delRec := httptest.NewRecorder()
+	tm.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete rejected = %d: %s", delRec.Code, delRec.Body.String())
+	}
+
+	// 7. Backward compatibility: legacy record with empty ApprovalStatus is treated as approved
+	tm.mu.Lock()
+	tm.records["legacy-asd"] = TenantRecord{
+		Slug:           "legacy-asd",
+		ClubName:       "Legacy ASD",
+		CreatedAt:      time.Now().UTC(),
+		TrialExpiresAt: time.Now().UTC().AddDate(0, 0, 15),
+	}
+	tm.mu.Unlock()
+	if !tm.tenantExists("legacy-asd") {
+		t.Fatalf("legacy tenant with empty ApprovalStatus must remain approved")
+	}
+	// Safety: cannot DELETE an approved tenant via web admin endpoint
+	delApproved := httptest.NewRequest(http.MethodDelete, "/api/cloud/admin/tenants/legacy-asd", nil)
+	delApproved.Header.Set("X-Requested-With", "MiaASD-Admin")
+	delApproved.AddCookie(adminCookie)
+	delAppRec := httptest.NewRecorder()
+	tm.ServeHTTP(delAppRec, delApproved)
+	if delAppRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 deleting approved tenant, got %d", delAppRec.Code)
+	}
+
+	// 8. Root domain serves /register, /admin, /legal/tos, /legal/privacy
+	for _, path := range []string{"/register", "/admin", "/legal/tos", "/legal/privacy"} {
+		pr := httptest.NewRequest(http.MethodGet, "http://miaasd.org"+path, nil)
+		pr.Host = "miaasd.org"
+		pw := httptest.NewRecorder()
+		tm.ServeHTTP(pw, pr)
+		if pw.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", path, pw.Code)
+		}
+		if bytes.Contains(pw.Body.Bytes(), []byte("{{BASE_DOMAIN}}")) {
+			t.Fatalf("GET %s contains unreplaced placeholder", path)
 		}
 	}
 }

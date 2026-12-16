@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Admin — MiaASD Cloud</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%230C2437'/%3E%3Cpath d='M25 50.5L40 67.5V97a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3V50.5z' fill='%23fff'/%3E%3Cpath d='M103 50.5L88 67.5V97a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3V50.5z' fill='%23fff'/%3E%3Cpath d='M25.5 39c-1.2 0-1.8 1.4-1 2.3l37.6 42.8c1 1.1 2.8 1.1 3.8 0l37.6-42.8c.8-.9.2-2.3-1-2.3H90.2c-.8 0-1.6.3-2.1 1L64 67.4 39.9 40c-.5-.7-1.3-1-2.1-1H25.5z' fill='%23059669'/%3E%3Ccircle cx='64' cy='39' r='10.5' fill='%23059669'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --navy: #0c2437;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --emerald: #059669;
+      --emerald-dark: #047857;
+      --emerald-soft: #ecfdf5;
+      --amber-soft: #fffbeb;
+      --amber-ink: #b45309;
+      --red-soft: #fef2f2;
+      --red-ink: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+    }
+    .login-wrap {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+    }
+    .login-card h1 { margin: 0 0 4px; font-size: 20px; }
+    .login-card p { margin: 0 0 18px; font-size: 13px; color: var(--muted); }
+    label { display: block; font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 6px; }
+    input[type="password"], input[type="search"] {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid #cbd5e1;
+      font-size: 14px;
+      font-family: inherit;
+    }
+    input:focus { outline: none; border-color: var(--emerald); box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.14); }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn-primary { background: var(--emerald); color: #fff; }
+    .btn-primary:hover { background: var(--emerald-dark); }
+    .btn-secondary { background: #fff; color: var(--ink); border-color: var(--border); }
+    .btn-secondary:hover { background: #f8fafc; }
+    .btn-danger { background: var(--red-soft); color: var(--red-ink); border-color: #fecaca; }
+    .btn-danger:hover { background: #fee2e2; }
+    .btn-warn { background: var(--amber-soft); color: var(--amber-ink); border-color: #fde68a; }
+    .btn-warn:hover { background: #fef3c7; }
+    .btn-full { width: 100%; padding: 11px; margin-top: 14px; font-size: 14px; }
+    .err-box {
+      display: none;
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--red-soft);
+      color: var(--red-ink);
+      border: 1px solid #fecaca;
+      font-size: 13px;
+    }
+
+    /* Dashboard */
+    .app { display: none; min-height: 100vh; }
+    .topbar {
+      background: var(--navy);
+      color: #fff;
+      padding: 14px 20px;
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .topbar-actions { display: flex; gap: 8px; align-items: center; }
+    .btn-ghost { background: rgba(255,255,255,0.1); color: #fff; border-color: rgba(255,255,255,0.2); }
+    .btn-ghost:hover { background: rgba(255,255,255,0.18); }
+
+    .container { max-width: 1120px; margin: 24px auto; padding: 0 20px 48px; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .stat-val { font-size: 26px; font-weight: 800; margin-top: 2px; letter-spacing: -0.02em; }
+    .stat-val.amber { color: var(--amber-ink); }
+    .stat-val.green { color: var(--emerald-dark); }
+    .stat-val.red { color: var(--red-ink); }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tab {
+      padding: 7px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+    .search-box { width: 260px; max-width: 100%; }
+
+    .list { display: grid; gap: 12px; }
+    .row-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .row-card.pending { border-left: 4px solid #f59e0b; }
+    .row-main { min-width: 240px; flex: 1; }
+    .row-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .badge-pending { background: var(--amber-soft); color: var(--amber-ink); }
+    .badge-trial, .badge-active { background: var(--emerald-soft); color: var(--emerald-dark); }
+    .badge-suspended, .badge-expired { background: #e2e8f0; color: #334155; }
+    .badge-rejected { background: var(--red-soft); color: var(--red-ink); }
+    .meta {
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 16px;
+    }
+    .meta code {
+      background: #f1f5f9;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .notes {
+      margin-top: 8px;
+      padding: 8px 10px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      color: #334155;
+    }
+    .row-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .empty {
+      background: var(--surface);
+      border: 1px dashed #cbd5e1;
+      border-radius: 14px;
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    @media (max-width: 720px) {
+      .stats { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <section id="login-view" class="login-wrap">
+    <div class="login-card">
+      <h1>MiaASD Cloud Admin</h1>
+      <p>Inserisci il token amministratore per gestire le richieste di accesso.</p>
+      <form id="login-form">
+        <label for="token-input">Token amministratore</label>
+        <input type="password" id="token-input" required autocomplete="current-password" placeholder="MIAASD_CLOUD_ADMIN_TOKEN">
+        <button class="btn btn-primary btn-full" type="submit" id="login-btn">Accedi</button>
+      </form>
+      <div id="login-err" class="err-box"></div>
+    </div>
+  </section>
+
+  <section id="app-view" class="app">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <svg width="28" height="28" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+            <rect width="128" height="128" rx="28" fill="#12324C"/>
+            <path d="M25 50.5L40 67.5V97a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3V50.5z" fill="#fff"/>
+            <path d="M103 50.5L88 67.5V97a3 3 0 0 0 3 3h9a3 3 0 0 0 3-3V50.5z" fill="#fff"/>
+            <path d="M25.5 39c-1.2 0-1.8 1.4-1 2.3l37.6 42.8c1 1.1 2.8 1.1 3.8 0l37.6-42.8c.8-.9.2-2.3-1-2.3H90.2c-.8 0-1.6.3-2.1 1L64 67.4 39.9 40c-.5-.7-1.3-1-2.1-1H25.5z" fill="#059669"/>
+            <circle cx="64" cy="39" r="10.5" fill="#059669"/>
+          </svg>
+          <span>MiaASD Cloud · Approvazioni</span>
+        </div>
+        <div class="topbar-actions">
+          <a class="btn btn-ghost" href="/register" target="_blank" rel="noopener">Pagina /register</a>
+          <button class="btn btn-ghost" id="refresh-btn" type="button">Aggiorna</button>
+          <button class="btn btn-ghost" id="logout-btn" type="button">Esci</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="stats">
+        <div class="stat"><div class="stat-label">In attesa</div><div class="stat-val amber" id="cnt-pending">0</div></div>
+        <div class="stat"><div class="stat-label">Attivi / Trial</div><div class="stat-val green" id="cnt-approved">0</div></div>
+        <div class="stat"><div class="stat-label">Sospesi</div><div class="stat-val" id="cnt-suspended">0</div></div>
+        <div class="stat"><div class="stat-label">Rifiutati</div><div class="stat-val red" id="cnt-rejected">0</div></div>
+      </div>
+
+      <div class="toolbar">
+        <div class="tabs" id="tabs">
+          <button class="tab active" data-filter="pending" type="button">In attesa</button>
+          <button class="tab" data-filter="approved" type="button">Attivi</button>
+          <button class="tab" data-filter="rejected" type="button">Rifiutati</button>
+          <button class="tab" data-filter="all" type="button">Tutti</button>
+        </div>
+        <input class="search-box" type="search" id="search" placeholder="Cerca società, slug o email...">
+      </div>
+
+      <div id="list" class="list"></div>
+    </main>
+  </section>
+
+  <script>
+    (function () {
+      const loginView = document.getElementById("login-view");
+      const appView = document.getElementById("app-view");
+      const loginForm = document.getElementById("login-form");
+      const tokenInput = document.getElementById("token-input");
+      const loginErr = document.getElementById("login-err");
+      const listEl = document.getElementById("list");
+      const searchEl = document.getElementById("search");
+      const tabsEl = document.getElementById("tabs");
+
+      let allTenants = [];
+      let currentFilter = "pending";
+
+      function esc(s) {
+        return String(s || "").replace(/[&<>"']/g, function (c) {
+          return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+        });
+      }
+      function fmtDate(iso) {
+        if (!iso || iso.startsWith("0001-")) return "";
+        try {
+          return new Date(iso).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" });
+        } catch (_) { return iso; }
+      }
+
+      async function checkAuth() {
+        const r = await fetch("/api/cloud/admin/me", { cache: "no-store" });
+        if (r.ok) {
+          loginView.style.display = "none";
+          appView.style.display = "block";
+          await loadTenants();
+        } else {
+          appView.style.display = "none";
+          loginView.style.display = "flex";
+        }
+      }
+
+      async function loadTenants() {
+        const r = await fetch("/api/cloud/admin/tenants", { cache: "no-store" });
+        if (r.status === 401) {
+          await checkAuth();
+          return;
+        }
+        const d = await r.json();
+        allTenants = d.tenants || [];
+        const c = d.counts || {};
+        document.getElementById("cnt-pending").textContent = c.pending || 0;
+        document.getElementById("cnt-approved").textContent = c.approved || 0;
+        document.getElementById("cnt-suspended").textContent = c.suspended || 0;
+        document.getElementById("cnt-rejected").textContent = c.rejected || 0;
+        renderList();
+      }
+
+      function matchesFilter(t) {
+        const st = t.effective_status;
+        if (currentFilter === "pending") return st === "pending";
+        if (currentFilter === "rejected") return st === "rejected";
+        if (currentFilter === "approved") return st !== "pending" && st !== "rejected";
+        return true;
+      }
+
+      function renderList() {
+        const q = searchEl.value.trim().toLowerCase();
+        const filtered = allTenants.filter(function (t) {
+          if (!matchesFilter(t)) return false;
+          if (!q) return true;
+          return (t.club_name || "").toLowerCase().includes(q) ||
+            (t.slug || "").toLowerCase().includes(q) ||
+            (t.owner_name || "").toLowerCase().includes(q) ||
+            (t.owner_email || "").toLowerCase().includes(q);
+        });
+
+        if (filtered.length === 0) {
+          listEl.innerHTML = '<div class="empty">Nessun elemento in questa vista.</div>';
+          return;
+        }
+
+        listEl.innerHTML = filtered.map(function (t) {
+          const st = t.effective_status;
+          const badgeClass = "badge badge-" + esc(st);
+          const labels = {
+            pending: "In attesa",
+            trial: "Trial (" + (t.days_remaining || 0) + "g)",
+            active: "Attivo",
+            suspended: "Sospeso",
+            expired: "Scaduto",
+            rejected: "Rifiutato"
+          };
+          let actions = "";
+          if (st === "pending") {
+            actions =
+              '<button class="btn btn-primary" data-act="approve" data-slug="' + esc(t.slug) + '">Approva</button>' +
+              '<button class="btn btn-danger" data-act="reject" data-slug="' + esc(t.slug) + '">Rifiuta</button>';
+          } else if (st === "rejected") {
+            actions =
+              '<button class="btn btn-primary" data-act="approve" data-slug="' + esc(t.slug) + '">Approva comunque</button>' +
+              '<button class="btn btn-danger" data-act="delete" data-slug="' + esc(t.slug) + '">Elimina</button>';
+          } else if (st === "suspended") {
+            actions =
+              '<a class="btn btn-secondary" href="' + esc(t.url) + '" target="_blank" rel="noopener">Apri</a>' +
+              '<button class="btn btn-primary" data-act="unsuspend" data-slug="' + esc(t.slug) + '">Riattiva</button>';
+          } else {
+            actions =
+              '<a class="btn btn-secondary" href="' + esc(t.url) + '" target="_blank" rel="noopener">Apri</a>' +
+              '<button class="btn btn-warn" data-act="suspend" data-slug="' + esc(t.slug) + '">Sospendi</button>';
+          }
+
+          let notesHTML = "";
+          if (t.notes) {
+            notesHTML += '<div class="notes"><strong>Note:</strong> ' + esc(t.notes) + '</div>';
+          }
+          if (t.rejection_reason) {
+            notesHTML += '<div class="notes"><strong>Motivo rifiuto:</strong> ' + esc(t.rejection_reason) + '</div>';
+          }
+
+          return (
+            '<article class="row-card ' + (st === "pending" ? "pending" : "") + '">' +
+              '<div class="row-main">' +
+                '<div class="row-title">' +
+                  '<span>' + esc(t.club_name || t.slug) + '</span>' +
+                  '<span class="' + badgeClass + '">' + esc(labels[st] || st) + '</span>' +
+                '</div>' +
+                '<div class="meta">' +
+                  '<span><code>' + esc(t.slug) + '.{{BASE_DOMAIN}}</code></span>' +
+                  (t.owner_name ? '<span>Referente: <strong>' + esc(t.owner_name) + '</strong></span>' : '') +
+                  (t.owner_email ? '<span>Email: <a href="mailto:' + esc(t.owner_email) + '">' + esc(t.owner_email) + '</a></span>' : '') +
+                  '<span>Richiesta: ' + esc(fmtDate(t.created_at)) + '</span>' +
+                '</div>' +
+                notesHTML +
+              '</div>' +
+              '<div class="row-actions">' + actions + '</div>' +
+            '</article>'
+          );
+        }).join("");
+      }
+
+      listEl.addEventListener("click", async function (e) {
+        const btn = e.target.closest("button[data-act]");
+        if (!btn) return;
+        const act = btn.getAttribute("data-act");
+        const slug = btn.getAttribute("data-slug");
+        btn.disabled = true;
+        try {
+          if (act === "delete") {
+            if (!confirm("Eliminare la richiesta per \"" + slug + "\" e liberare il sottodominio?")) {
+              btn.disabled = false;
+              return;
+            }
+            const r = await fetch("/api/cloud/admin/tenants/" + encodeURIComponent(slug), {
+              method: "DELETE",
+              headers: { "X-Requested-With": "MiaASD-Admin" }
+            });
+            if (!r.ok) alert("Errore eliminazione");
+          } else if (act === "reject") {
+            const reason = prompt("Motivazione del rifiuto (opzionale):", "");
+            if (reason === null) {
+              btn.disabled = false;
+              return;
+            }
+            const r = await fetch("/api/cloud/admin/tenants/" + encodeURIComponent(slug) + "/reject", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Requested-With": "MiaASD-Admin" },
+              body: JSON.stringify({ reason: reason })
+            });
+            if (!r.ok) alert("Errore rifiuto");
+          } else {
+            const r = await fetch("/api/cloud/admin/tenants/" + encodeURIComponent(slug) + "/" + act, {
+              method: "POST",
+              headers: { "X-Requested-With": "MiaASD-Admin" }
+            });
+            if (!r.ok) {
+              const d = await r.json().catch(function () { return {}; });
+              alert(d.error || "Operazione non riuscita");
+            }
+          }
+          await loadTenants();
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      tabsEl.addEventListener("click", function (e) {
+        const tab = e.target.closest("button[data-filter]");
+        if (!tab) return;
+        currentFilter = tab.getAttribute("data-filter");
+        tabsEl.querySelectorAll(".tab").forEach(function (el) {
+          el.classList.toggle("active", el === tab);
+        });
+        renderList();
+      });
+      searchEl.addEventListener("input", renderList);
+
+      loginForm.addEventListener("submit", async function (e) {
+        e.preventDefault();
+        loginErr.style.display = "none";
+        const r = await fetch("/api/cloud/admin/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: tokenInput.value.trim() })
+        });
+        const d = await r.json().catch(function () { return {}; });
+        if (r.ok) {
+          tokenInput.value = "";
+          await checkAuth();
+        } else {
+          loginErr.textContent = d.error || "Accesso negato";
+          loginErr.style.display = "block";
+        }
+      });
+
+      document.getElementById("refresh-btn").addEventListener("click", loadTenants);
+      document.getElementById("logout-btn").addEventListener("click", async function () {
+        await fetch("/api/cloud/admin/logout", {
+          method: "POST",
+          headers: { "X-Requested-With": "MiaASD-Admin" }
+        });
+        await checkAuth();
+      });
+
+      checkAuth();
+    })();
+  </script>
+</body>
+</html>
