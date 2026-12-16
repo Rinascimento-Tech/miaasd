@@ -14,7 +14,7 @@ https:// {
 		on_demand
 	}
 
-	@relay host relay.miaasd.it *.relay.miaasd.it
+	@relay host relay.miaasd.org *.relay.miaasd.org
 	handle @relay {
 		reverse_proxy miaasd-relay:8443 {
 			flush_interval -1

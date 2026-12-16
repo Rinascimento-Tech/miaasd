@@ -809,7 +809,7 @@ func TestEmailNotificationsSchedulerAndRelay(t *testing.T) {
 		"provider":          "relay",
 		"relay_url":         relaySrv.URL,
 		"relay_token":       "tok-123",
-		"from_email":        "noreply@miaasd.it",
+		"from_email":        "noreply@miaasd.org",
 		"medical_lead_days": "30,15,7,0",
 		"fee_overdue_days":  "1,7",
 		"medical_subject":   "Visita {{athlete_name}}",

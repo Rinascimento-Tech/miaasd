@@ -85,7 +85,7 @@ export function SetupPage({ onDone }: { onDone: () => void }) {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="segreteria@miaasd.it"
+              placeholder="segreteria@miaasd.org"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>

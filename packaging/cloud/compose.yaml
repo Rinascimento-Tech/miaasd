@@ -24,7 +24,7 @@ services:
       MIAASD_MODE: cloud
       MIAASD_ADDR: ":8080"
       MIAASD_DB: /var/lib/miaasd/miaasd.db
-      MIAASD_CLOUD_DOMAIN: ${MIAASD_CLOUD_DOMAIN:-miaasd.it}
+      MIAASD_CLOUD_DOMAIN: ${MIAASD_CLOUD_DOMAIN:-miaasd.org}
       MIAASD_CLOUD_ADMIN_TOKEN: ${MIAASD_CLOUD_ADMIN_TOKEN:?set MIAASD_CLOUD_ADMIN_TOKEN}
       CLOUD_WEBHOOK_SECRET: ${CLOUD_WEBHOOK_SECRET:-}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
@@ -48,7 +48,7 @@ services:
     mem_limit: 512m
     environment:
       RELAY_LISTEN: ":8443"
-      RELAY_BASE_DOMAIN: ${RELAY_BASE_DOMAIN:-relay.miaasd.it}
+      RELAY_BASE_DOMAIN: ${RELAY_BASE_DOMAIN:-relay.miaasd.org}
       RELAY_DATA_FILE: /var/lib/miaasd-relay/accounts.json
       RELAY_WEBHOOK_SECRET: ${RELAY_WEBHOOK_SECRET:-}
     volumes:

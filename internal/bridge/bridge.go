@@ -438,10 +438,10 @@ type RelayServer struct {
 
 func NewRelayServer(cfg RelayConfig, st *AccountStore) *RelayServer {
 	if cfg.BaseDomain == "" {
-		cfg.BaseDomain = "relay.miaasd.it"
+		cfg.BaseDomain = "relay.miaasd.org"
 	}
 	if cfg.CheckoutBase == "" {
-		cfg.CheckoutBase = "https://miaasd.it/billing/checkout?plan=bridge&slug="
+		cfg.CheckoutBase = "https://miaasd.org/billing/checkout?plan=bridge&slug="
 	}
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = 30 * time.Second
@@ -779,7 +779,7 @@ func (c *Client) Configure(enabled bool, relayURL, slug, token, publicDomain str
 	}
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if publicDomain == "" {
-		publicDomain = "relay.miaasd.it"
+		publicDomain = "relay.miaasd.org"
 	}
 	pubURL := ""
 	if slug != "" {

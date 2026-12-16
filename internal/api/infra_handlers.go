@@ -47,8 +47,8 @@ func isPrivateOrLoopbackIP(ip net.IP) bool {
 
 func normalizeRelayURL(raw string) string {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
-	if raw == "" || raw == "relay.miaasd.it:9443" {
-		return "https://relay.miaasd.it"
+	if raw == "" || raw == "relay.miaasd.it:9443" || raw == "https://relay.miaasd.it" || raw == "relay.miaasd.org:9443" {
+		return "https://relay.miaasd.org"
 	}
 	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
 		return "https://" + raw
@@ -66,8 +66,8 @@ func (s *Server) handleGetBridgeSettings(w http.ResponseWriter, r *http.Request)
 	`, p.OrgID).Scan(&en, &relayAddr, &slug, &token, &domain)
 
 	relayURL := normalizeRelayURL(relayAddr)
-	if domain == "" || domain == "miaasd.it" {
-		domain = "relay.miaasd.it"
+	if domain == "" || domain == "miaasd.it" || domain == "miaasd.org" || domain == "relay.miaasd.it" {
+		domain = "relay.miaasd.org"
 	}
 
 	state := "disconnected"
@@ -121,7 +121,7 @@ func (s *Server) handleUpdateBridgeSettings(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if cleanStr(req.Domain) == "" {
-		req.Domain = "relay.miaasd.it"
+		req.Domain = "relay.miaasd.org"
 	}
 	slug := slugify(req.Slug)
 	token := cleanStr(req.Token)
@@ -198,7 +198,7 @@ func (s *Server) handleStartBridgeTrial(w http.ResponseWriter, r *http.Request) 
 
 	baseDomain := strings.TrimPrefix(tr.Domain, tr.Slug+".")
 	if baseDomain == "" {
-		baseDomain = "relay.miaasd.it"
+		baseDomain = "relay.miaasd.org"
 	}
 
 	_, _ = s.DB.Exec(`

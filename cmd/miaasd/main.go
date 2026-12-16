@@ -61,7 +61,7 @@ func main() {
 	mode := flag.String("mode", envOr("MIAASD_MODE", "local"), "Run mode: local (single club) or cloud (multi-tenant)")
 	addr := flag.String("addr", envOr("MIAASD_ADDR", "127.0.0.1:8080"), "HTTP listen address")
 	dbPath := flag.String("db", defaultDBPath(), "Path to SQLite database file (or base data dir in cloud mode)")
-	cloudDomain := flag.String("cloud-domain", envOr("MIAASD_CLOUD_DOMAIN", "miaasd.it"), "Base domain for cloud multi-tenant mode")
+	cloudDomain := flag.String("cloud-domain", envOr("MIAASD_CLOUD_DOMAIN", "miaasd.org"), "Base domain for cloud multi-tenant mode")
 	cloudToken := flag.String("cloud-token", os.Getenv("MIAASD_CLOUD_ADMIN_TOKEN"), "Admin bearer token for cloud provisioning API")
 	openFlag := flag.Bool("open", os.Getenv("MIAASD_OPEN_BROWSER") != "false", "Open browser automatically on startup")
 	flag.Parse()

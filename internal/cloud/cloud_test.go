@@ -19,7 +19,7 @@ import (
 )
 
 func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
-	tm, err := NewTenantManager(t.TempDir(), "miaasd.it", "admin-tok", nil)
+	tm, err := NewTenantManager(t.TempDir(), "miaasd.org", "admin-tok", nil)
 	if err != nil {
 		t.Fatalf("NewTenantManager: %v", err)
 	}
@@ -33,9 +33,9 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 		t.Fatalf("provision tenant = %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Route request to club-a.miaasd.it/api/status
-	req = httptest.NewRequest(http.MethodGet, "http://club-a.miaasd.it/api/status", nil)
-	req.Host = "club-a.miaasd.it"
+	// Route request to club-a.miaasd.org/api/status
+	req = httptest.NewRequest(http.MethodGet, "http://club-a.miaasd.org/api/status", nil)
+	req.Host = "club-a.miaasd.org"
 	rec = httptest.NewRecorder()
 	tm.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -74,8 +74,8 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	}
 
 	// After import, club-a already has a user so needs_setup must be false
-	req = httptest.NewRequest(http.MethodGet, "http://club-a.miaasd.it/api/status", nil)
-	req.Host = "club-a.miaasd.it"
+	req = httptest.NewRequest(http.MethodGet, "http://club-a.miaasd.org/api/status", nil)
+	req.Host = "club-a.miaasd.org"
 	rec = httptest.NewRecorder()
 	tm.ServeHTTP(rec, req)
 	_ = json.Unmarshal(rec.Body.Bytes(), &st)
@@ -92,8 +92,8 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	}
 
 	// Unknown subdomain must return 404 without auto-provisioning a DB
-	unkReq := httptest.NewRequest(http.MethodGet, "http://non-esiste.miaasd.it/api/status", nil)
-	unkReq.Host = "non-esiste.miaasd.it"
+	unkReq := httptest.NewRequest(http.MethodGet, "http://non-esiste.miaasd.org/api/status", nil)
+	unkReq.Host = "non-esiste.miaasd.org"
 	unkRec := httptest.NewRecorder()
 	tm.ServeHTTP(unkRec, unkReq)
 	if unkRec.Code != http.StatusNotFound {
@@ -121,8 +121,8 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	if whRec.Code != http.StatusOK {
 		t.Fatalf("suspend webhook = %d", whRec.Code)
 	}
-	mutReq := httptest.NewRequest(http.MethodPost, "http://asd-nuova.miaasd.it/api/groups", bytes.NewBufferString(`{"name":"Test"}`))
-	mutReq.Host = "asd-nuova.miaasd.it"
+	mutReq := httptest.NewRequest(http.MethodPost, "http://asd-nuova.miaasd.org/api/groups", bytes.NewBufferString(`{"name":"Test"}`))
+	mutReq.Host = "asd-nuova.miaasd.org"
 	mutRec := httptest.NewRecorder()
 	tm.ServeHTTP(mutRec, mutReq)
 	if mutRec.Code != http.StatusPaymentRequired {
@@ -134,9 +134,9 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 		dom  string
 		want int
 	}{
-		{"miaasd.it", http.StatusOK},
-		{"asd-nuova.miaasd.it", http.StatusOK},
-		{"sconosciuto.miaasd.it", http.StatusNotFound},
+		{"miaasd.org", http.StatusOK},
+		{"asd-nuova.miaasd.org", http.StatusOK},
+		{"sconosciuto.miaasd.org", http.StatusNotFound},
 		{"evil.com", http.StatusNotFound},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/api/cloud/tls-ask?domain="+tc.dom, nil)
@@ -190,8 +190,8 @@ func TestCloudMultiTenantIsolationAndBackupImport(t *testing.T) {
 	}
 
 	// After checkout.session.completed, tenant is active again (no longer 402)
-	mutReq2 := httptest.NewRequest(http.MethodPost, "http://asd-nuova.miaasd.it/api/groups", bytes.NewBufferString(`{"name":"Test"}`))
-	mutReq2.Host = "asd-nuova.miaasd.it"
+	mutReq2 := httptest.NewRequest(http.MethodPost, "http://asd-nuova.miaasd.org/api/groups", bytes.NewBufferString(`{"name":"Test"}`))
+	mutReq2.Host = "asd-nuova.miaasd.org"
 	mutRec2 := httptest.NewRecorder()
 	tm.ServeHTTP(mutRec2, mutReq2)
 	if mutRec2.Code == http.StatusPaymentRequired {

@@ -19,9 +19,9 @@ func envOr(k, def string) string {
 
 func main() {
 	listen := flag.String("listen", envOr("RELAY_LISTEN", ":8443"), "HTTP listen address (behind Caddy HTTPS)")
-	baseDomain := flag.String("domain", envOr("RELAY_BASE_DOMAIN", "relay.miaasd.it"), "Base domain for <slug>.<domain> routing")
+	baseDomain := flag.String("domain", envOr("RELAY_BASE_DOMAIN", "relay.miaasd.org"), "Base domain for <slug>.<domain> routing")
 	dataFile := flag.String("data", envOr("RELAY_DATA_FILE", "/var/lib/miaasd-relay/accounts.json"), "Path to accounts.json")
-	checkoutBase := flag.String("checkout", envOr("RELAY_CHECKOUT_BASE", "https://miaasd.it/billing/checkout?plan=bridge&slug="), "Checkout URL prefix")
+	checkoutBase := flag.String("checkout", envOr("RELAY_CHECKOUT_BASE", "https://miaasd.org/billing/checkout?plan=bridge&slug="), "Checkout URL prefix")
 	webhookSecret := flag.String("webhook-secret", os.Getenv("RELAY_WEBHOOK_SECRET"), "HMAC-SHA256 secret for billing webhooks")
 	flag.Parse()
 

@@ -703,7 +703,7 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
-                placeholder="URL Relay (es. https://relay.miaasd.it)"
+                placeholder="URL Relay (es. https://relay.miaasd.org)"
                 value={notif.relay_url}
                 onChange={(e) => setNotif({ ...notif, relay_url: e.target.value })}
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -786,7 +786,7 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
                 checked={bridge.enabled}
                 onChange={(e) => setBridge({ ...bridge, enabled: e.target.checked })}
               />
-              Attiva tunnel HTTPS su porta 443 ({bridge.relay_url || 'https://relay.miaasd.it'})
+              Attiva tunnel HTTPS su porta 443 ({bridge.relay_url || 'https://relay.miaasd.org'})
             </label>
             {!bridge.token && (
               <button
@@ -814,7 +814,7 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
             <input
-              placeholder="URL Relay (https://relay.miaasd.it)"
+              placeholder="URL Relay (https://relay.miaasd.org)"
               value={bridge.relay_url}
               onChange={(e) => setBridge({ ...bridge, relay_url: e.target.value })}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"

@@ -553,10 +553,10 @@ var columnMigrations = []columnMigration{
 
 	// Issue #2: built-in HTTPS reverse tunnel bridge settings
 	{"organizations", "bridge_enabled", "INTEGER NOT NULL DEFAULT 0"},
-	{"organizations", "bridge_relay_addr", "TEXT NOT NULL DEFAULT 'relay.miaasd.it:9443'"},
+	{"organizations", "bridge_relay_addr", "TEXT NOT NULL DEFAULT 'https://relay.miaasd.org'"},
 	{"organizations", "bridge_slug", "TEXT NOT NULL DEFAULT ''"},
 	{"organizations", "bridge_token", "TEXT NOT NULL DEFAULT ''"},
-	{"organizations", "bridge_domain", "TEXT NOT NULL DEFAULT 'miaasd.it'"},
+	{"organizations", "bridge_domain", "TEXT NOT NULL DEFAULT 'relay.miaasd.org'"},
 }
 
 func migrate(conn *sql.DB) error {

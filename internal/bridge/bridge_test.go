@@ -19,7 +19,7 @@ func TestBridgeUpgradeTrialAndWebhook(t *testing.T) {
 		t.Fatalf("NewAccountStore: %v", err)
 	}
 	relay := NewRelayServer(RelayConfig{
-		BaseDomain:    "relay.miaasd.it",
+		BaseDomain:    "relay.miaasd.org",
 		WebhookSecret: "whsec-test",
 	}, st)
 	ts := httptest.NewServer(relay)
@@ -37,7 +37,7 @@ func TestBridgeUpgradeTrialAndWebhook(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&tr)
 	resp.Body.Close()
-	if tr.Slug != "volley-mi" || tr.Token == "" || tr.PublicURL != "https://volley-mi.relay.miaasd.it" {
+	if tr.Slug != "volley-mi" || tr.Token == "" || tr.PublicURL != "https://volley-mi.relay.miaasd.org" {
 		t.Fatalf("unexpected trial: %+v", tr)
 	}
 
@@ -47,7 +47,7 @@ func TestBridgeUpgradeTrialAndWebhook(t *testing.T) {
 		_, _ = w.Write([]byte("hello-club:" + r.URL.Path))
 	})
 	client := NewClient(localApp)
-	client.Configure(true, ts.URL, tr.Slug, tr.Token, "relay.miaasd.it")
+	client.Configure(true, ts.URL, tr.Slug, tr.Token, "relay.miaasd.org")
 	defer client.Stop()
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -61,9 +61,9 @@ func TestBridgeUpgradeTrialAndWebhook(t *testing.T) {
 		t.Fatalf("bridge failed to connect: %+v", client.Status())
 	}
 
-	// 3. Proxy request through <slug>.relay.miaasd.it
-	req := httptest.NewRequest(http.MethodGet, "http://volley-mi.relay.miaasd.it/api/health", nil)
-	req.Host = "volley-mi.relay.miaasd.it"
+	// 3. Proxy request through <slug>.relay.miaasd.org
+	req := httptest.NewRequest(http.MethodGet, "http://volley-mi.relay.miaasd.org/api/health", nil)
+	req.Host = "volley-mi.relay.miaasd.org"
 	rec := httptest.NewRecorder()
 	relay.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "hello-club:/api/health" {
@@ -71,8 +71,8 @@ func TestBridgeUpgradeTrialAndWebhook(t *testing.T) {
 	}
 
 	// 3b. Proxy request with encoded space must NOT panic client
-	reqSpace := httptest.NewRequest(http.MethodGet, "http://volley-mi.relay.miaasd.it/api/foo%20bar", nil)
-	reqSpace.Host = "volley-mi.relay.miaasd.it"
+	reqSpace := httptest.NewRequest(http.MethodGet, "http://volley-mi.relay.miaasd.org/api/foo%20bar", nil)
+	reqSpace.Host = "volley-mi.relay.miaasd.org"
 	recSpace := httptest.NewRecorder()
 	relay.ServeHTTP(recSpace, reqSpace)
 	if recSpace.Code != http.StatusOK || recSpace.Body.String() != "hello-club:/api/foo bar" {
