@@ -7,26 +7,8 @@ import {
   type Athlete,
   type Attachment,
   type Group,
-  type ImportPreview,
-  type ImportResult,
 } from '../lib/api'
-
-const importFieldLabels: [string, string][] = [
-  ['first_name', 'Nome *'],
-  ['last_name', 'Cognome *'],
-  ['tax_code', 'Codice Fiscale'],
-  ['birth_date', 'Data di nascita'],
-  ['email', 'Email'],
-  ['phone', 'Telefono'],
-  ['address', 'Indirizzo'],
-  ['guardian_name', 'Genitore / Tutore'],
-  ['guardian_tax_code', 'CF Genitore'],
-  ['guardian_email', 'Email Genitore'],
-  ['medical_expires_at', 'Scadenza visita medica'],
-  ['medical_type', 'Tipo visita (agon./non agon.)'],
-  ['group_name', 'Gruppo / Squadra'],
-  ['notes', 'Note'],
-]
+import { ImportWizardModal } from '../components/ImportWizardModal'
 
 const badgeMap = {
   valid: 'bg-emerald-100 text-emerald-700',
@@ -35,10 +17,29 @@ const badgeMap = {
   missing: 'bg-slate-100 text-slate-600',
 }
 
-export function AthletesPage() {
+function calcAge(birthDate?: string): string {
+  if (!birthDate) return '—'
+  const parts = birthDate.slice(0, 10).split('-').map(Number)
+  if (parts.length !== 3 || parts.some(isNaN)) return '—'
+  const today = new Date()
+  let age = today.getFullYear() - parts[0]
+  const m = today.getMonth() + 1 - parts[1]
+  if (m < 0 || (m === 0 && today.getDate() < parts[2])) age--
+  return age >= 0 && age < 130 ? `${age} anni` : '—'
+}
+
+function athleteInitials(a: Athlete): string {
+  const f = (a.first_name || '').trim()[0] || ''
+  const l = (a.last_name || '').trim()[0] || ''
+  return (f + l).toUpperCase() || '?'
+}
+
+export function AthletesPage({ seasonName }: { seasonName?: string }) {
   const [athletes, setAthletes] = useState<Athlete[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [query, setQuery] = useState('')
+  const [groupFilter, setGroupFilter] = useState('')
+  const [medFilter, setMedFilter] = useState('')
   const [showNew, setShowNew] = useState(false)
   const [medTarget, setMedTarget] = useState<Athlete | null>(null)
   const [medDate, setMedDate] = useState('')
@@ -54,13 +55,6 @@ export function AthletesPage() {
   const [docError, setDocError] = useState('')
 
   const [showImport, setShowImport] = useState(false)
-  const [importFile, setImportFile] = useState<File | null>(null)
-  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null)
-  const [importMapping, setImportMapping] = useState<Record<string, string>>({})
-  const [duplicateMode, setDuplicateMode] = useState<'skip' | 'update'>('skip')
-  const [importResult, setImportResult] = useState<ImportResult | null>(null)
-  const [importError, setImportError] = useState('')
-  const [importing, setImporting] = useState(false)
 
   const [form, setForm] = useState({
     first_name: '',
@@ -162,47 +156,6 @@ export function AthletesPage() {
     setDocsList((prev) => prev.filter((d) => d.id !== id))
   }
 
-  async function handleSelectImportFile(file: File | null) {
-    setImportFile(file)
-    setImportPreview(null)
-    setImportResult(null)
-    setImportError('')
-    if (!file) return
-    const fd = new FormData()
-    fd.append('file', file)
-    try {
-      const res = await fetch('/api/athletes/import/preview', { method: 'POST', credentials: 'same-origin', body: fd })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data?.error || 'Errore lettura file')
-      setImportPreview(data)
-      setImportMapping(data.suggested_mapping || {})
-    } catch (err) {
-      setImportError(err instanceof Error ? err.message : 'Errore lettura file')
-    }
-  }
-
-  async function commitImport(e: FormEvent) {
-    e.preventDefault()
-    if (!importFile) return
-    setImporting(true)
-    setImportError('')
-    try {
-      const fd = new FormData()
-      fd.append('file', importFile)
-      fd.append('mapping', JSON.stringify(importMapping))
-      fd.append('duplicate_mode', duplicateMode)
-      const res = await fetch('/api/athletes/import/commit', { method: 'POST', credentials: 'same-origin', body: fd })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data?.error || 'Errore importazione')
-      setImportResult(data)
-      load()
-    } catch (err) {
-      setImportError(err instanceof Error ? err.message : 'Errore importazione')
-    } finally {
-      setImporting(false)
-    }
-  }
-
   async function archiveAthlete(id: string) {
     if (!confirm('Archiviare questo atleta?')) return
     await apiFetch(`/api/athletes/${id}`, { method: 'DELETE' })
@@ -210,160 +163,232 @@ export function AthletesPage() {
   }
 
   const groupNames = Object.fromEntries(groups.map((g) => [g.id, g.name]))
+  const filteredAthletes = athletes.filter((a) => {
+    if (groupFilter && !a.group_ids.includes(groupFilter)) return false
+    if (medFilter && a.medical_status !== medFilter) return false
+    return true
+  })
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-slate-900">Atleti</h2>
-          <p className="text-sm text-slate-500">Anagrafiche, genitori/tutori per 730 e scadenzario visite mediche</p>
+    <div className="space-y-4">
+      {/* Header + Primary Actions (Golee-style) */}
+      <div className="space-y-3">
+        <div className="flex items-baseline gap-2.5">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Atleti</h1>
+          {seasonName && <span className="text-sm font-medium text-slate-400">{seasonName}</span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => {
-              setShowImport(true)
-              setImportFile(null)
-              setImportPreview(null)
-              setImportResult(null)
-              setImportError('')
-            }}
-            className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-sm font-medium"
-          >
-            <FileSpreadsheet className="w-4 h-4" /> Importa CSV/Excel
-          </button>
-          <a
-            href="/api/athletes/export?format=xlsx&scope=athletes"
-            className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-sm font-medium"
-            title="Esporta atleti in Excel (.xlsx)"
-          >
-            <Download className="w-4 h-4" /> Excel
-          </a>
-          <a
-            href="/api/athletes/export?format=csv&scope=medical"
-            className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-sm font-medium"
-            title="Esporta scadenzario visite in CSV"
-          >
-            <Download className="w-4 h-4" /> CSV Visite
-          </a>
-          <button
             onClick={() => setShowNew(true)}
-            className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium"
+            className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-lg text-sm font-medium shadow-2xs transition"
           >
-            <Plus className="w-4 h-4" /> Nuovo atleta
+            <Plus className="w-4 h-4" /> Aggiungi
+          </button>
+          <button
+            onClick={() => setShowImport(true)}
+            className="inline-flex items-center gap-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3.5 py-2 rounded-lg text-sm font-medium shadow-2xs transition"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-slate-500" /> Importa
           </button>
         </div>
       </div>
 
-      <div className="relative max-w-sm">
-        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Cerca per nome, CF, email o genitore..."
-          className="w-full pl-9 pr-3 py-2 bg-white border border-slate-300 rounded-lg text-sm"
-        />
+      {/* Filter Pills + Search + Export bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+            className="px-3 py-1.5 rounded-full border border-dashed border-slate-300 bg-white text-xs font-medium text-slate-700 hover:border-slate-400 focus:outline-none focus:border-emerald-500"
+          >
+            <option value="">+ Gruppo (tutti)</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={medFilter}
+            onChange={(e) => setMedFilter(e.target.value)}
+            className="px-3 py-1.5 rounded-full border border-dashed border-slate-300 bg-white text-xs font-medium text-slate-700 hover:border-slate-400 focus:outline-none focus:border-emerald-500"
+          >
+            <option value="">+ Visita medica (tutte)</option>
+            <option value="valid">Valida</option>
+            <option value="expiring">In scadenza</option>
+            <option value="expired">Scaduta</option>
+            <option value="missing">Mancante</option>
+          </select>
+
+          {(groupFilter || medFilter) && (
+            <button
+              onClick={() => {
+                setGroupFilter('')
+                setMedFilter('')
+              }}
+              className="text-xs text-slate-500 hover:text-slate-800 px-2 py-1"
+            >
+              Azzera filtri
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-56 sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Cerca..."
+              className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
+            />
+          </div>
+          <a
+            href="/api/athletes/export?format=xlsx&scope=athletes"
+            className="inline-flex items-center gap-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-lg text-xs font-medium transition"
+            title="Esporta atleti in Excel (.xlsx)"
+          >
+            <Download className="w-3.5 h-3.5" /> Esporta
+          </a>
+          <a
+            href="/api/athletes/export?format=csv&scope=medical"
+            className="inline-flex items-center gap-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-lg text-xs font-medium transition"
+            title="Esporta scadenzario visite in CSV"
+          >
+            <Download className="w-3.5 h-3.5" /> CSV Visite
+          </a>
+        </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-        <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-            <tr>
-              <th className="px-4 py-3 font-medium">Atleta</th>
-              <th className="px-4 py-3 font-medium">Contatti / Genitore</th>
-              <th className="px-4 py-3 font-medium">Gruppi</th>
-              <th className="px-4 py-3 font-medium">Visita medica</th>
-              <th className="px-4 py-3 font-medium text-right">Azioni</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {athletes.length === 0 ? (
+      {/* Clean Data Table */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-slate-50/70 text-slate-500 border-b border-slate-200/80 text-xs">
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
-                  Nessun atleta trovato. Aggiungine uno o condividi un modulo di iscrizione online.
-                </td>
+                <th className="px-4 py-3 font-medium">Nome</th>
+                <th className="px-4 py-3 font-medium">Nascita / Età</th>
+                <th className="px-4 py-3 font-medium">Email / Genitore</th>
+                <th className="px-4 py-3 font-medium">Gruppi</th>
+                <th className="px-4 py-3 font-medium">Visita medica</th>
+                <th className="px-4 py-3 font-medium text-right">Azioni</th>
               </tr>
-            ) : (
-              athletes.map((a) => (
-                <tr key={a.id} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900">
-                      {a.last_name} {a.first_name}
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      {a.tax_code || 'CF non inserito'} {a.birth_date && `· Nato ${formatDateIT(a.birth_date)}`}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="text-slate-700">{a.email || a.guardian_email || '—'}</div>
-                    {a.guardian_name && <div className="text-xs text-slate-500">Genitore: {a.guardian_name}</div>}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1">
-                      {a.group_ids.length === 0 ? (
-                        <span className="text-xs text-slate-400">—</span>
-                      ) : (
-                        a.group_ids.map((gid) => (
-                          <span key={gid} className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-xs">
-                            {groupNames[gid] || 'Gruppo'}
-                          </span>
-                        ))
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="inline-flex items-center gap-1.5">
-                      <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${badgeMap[a.medical_status]}`}>
-                        {a.medical_status === 'missing'
-                          ? 'Mancante'
-                          : `${a.medical_type === 'agonistico' ? 'Agon.' : 'Non agon.'} · ${formatDateIT(a.medical_expires_at)}`}
-                      </span>
-                      {a.medical_attachment_url && (
-                        <a
-                          href={a.medical_attachment_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="Apri scansione certificato medico"
-                          className="text-slate-500 hover:text-emerald-700"
-                        >
-                          <Paperclip className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <button
-                      onClick={() => openDocs(a)}
-                      title="Documenti atleta"
-                      className="p-1.5 text-slate-500 hover:text-slate-900"
-                    >
-                      <FileText className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => {
-                        setMedTarget(a)
-                        setMedDate(a.medical_expires_at || '')
-                        setMedType(a.medical_type || 'non_agonistico')
-                        setMedFile(null)
-                        setMedError('')
-                      }}
-                      title="Aggiorna certificato medico"
-                      className="p-1.5 text-slate-500 hover:text-emerald-700"
-                    >
-                      <HeartPulse className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => archiveAthlete(a.id)}
-                      title="Archivia"
-                      className="p-1.5 text-slate-400 hover:text-red-600"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredAthletes.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500 text-sm">
+                    Nessun atleta trovato. Aggiungine uno o condividi un modulo di iscrizione online.
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ) : (
+                filteredAthletes.map((a) => (
+                  <tr key={a.id} className="hover:bg-slate-50/80 transition">
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-3">
+                        <span className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 text-xs font-bold flex items-center justify-center shrink-0">
+                          {athleteInitials(a)}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-semibold text-emerald-800 truncate">
+                            {a.last_name} {a.first_name}
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono">
+                            {a.tax_code || 'CF non inserito'}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <div className="text-slate-700 text-xs font-medium">
+                        {a.birth_date ? formatDateIT(a.birth_date) : '—'}
+                      </div>
+                      <div className="text-[11px] text-slate-400">{calcAge(a.birth_date)}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="text-slate-700 text-xs">{a.email || a.guardian_email || '—'}</div>
+                      {a.phone && <div className="text-[11px] text-slate-400">{a.phone}</div>}
+                      {a.guardian_name && <div className="text-[11px] text-slate-400">Tutore: {a.guardian_name}</div>}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        {a.group_ids.length === 0 ? (
+                          <span className="text-xs text-slate-400">—</span>
+                        ) : (
+                          a.group_ids.map((gid) => (
+                            <span key={gid} className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-medium">
+                              {groupNames[gid] || 'Gruppo'}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className={`px-2.5 py-0.5 rounded-full text-xs font-medium ${badgeMap[a.medical_status]}`}>
+                          {a.medical_status === 'missing'
+                            ? 'Mancante'
+                            : `${a.medical_type === 'agonistico' ? 'Agon.' : 'Non agon.'} · ${formatDateIT(a.medical_expires_at)}`}
+                        </span>
+                        {a.medical_attachment_url && (
+                          <a
+                            href={a.medical_attachment_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Apri scansione certificato medico"
+                            className="text-slate-400 hover:text-emerald-700"
+                          >
+                            <Paperclip className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => openDocs(a)}
+                        title="Documenti atleta"
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition"
+                      >
+                        <FileText className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          setMedTarget(a)
+                          setMedDate(a.medical_expires_at || '')
+                          setMedType(a.medical_type || 'non_agonistico')
+                          setMedFile(null)
+                          setMedError('')
+                        }}
+                        title="Aggiorna certificato medico"
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition"
+                      >
+                        <HeartPulse className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => archiveAthlete(a.id)}
+                        title="Archivia"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="px-4 py-2.5 border-t border-slate-100 bg-slate-50/40 flex items-center justify-between text-xs text-slate-500">
+          <span>
+            {filteredAthletes.length === 0
+              ? '0 atleti'
+              : `1-${filteredAthletes.length} di ${filteredAthletes.length} ${filteredAthletes.length === 1 ? 'atleta' : 'atleti'}`}
+          </span>
+          {athletes.length !== filteredAthletes.length && (
+            <span className="text-slate-400">Filtrati da {athletes.length} totali</span>
+          )}
+        </div>
       </div>
 
       {/* New Athlete Modal */}
@@ -623,157 +648,9 @@ export function AthletesPage() {
           </div>
         </div>
       )}
-      {/* Import CSV / Excel Wizard Modal */}
+      {/* Import / Competitor Migration Wizard Modal */}
       {showImport && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-lg">Importa atleti da CSV o Excel (.xlsx)</h3>
-              <button type="button" onClick={() => setShowImport(false)}>
-                <X className="w-5 h-5 text-slate-400" />
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-slate-600">
-                1. Seleziona file (.csv o .xlsx — es. export da Excel, Golee o portali federali)
-              </label>
-              <input
-                type="file"
-                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                onChange={(e) => handleSelectImportFile(e.target.files?.[0] || null)}
-                className="w-full text-sm text-slate-600"
-              />
-            </div>
-
-            {importError && (
-              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{importError}</div>
-            )}
-
-            {importPreview && !importResult && (
-              <form onSubmit={commitImport} className="space-y-4 pt-2 border-t border-slate-100">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                  <span>
-                    Trovate <strong>{importPreview.total_rows}</strong> righe in <strong>{importPreview.filename}</strong>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <span>Codice Fiscale duplicato:</span>
-                    <select
-                      value={duplicateMode}
-                      onChange={(e) => setDuplicateMode(e.target.value as 'skip' | 'update')}
-                      className="rounded border border-slate-300 px-2 py-1 text-xs"
-                    >
-                      <option value="skip">Salta riga</option>
-                      <option value="update">Aggiorna atleta esistente</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="text-xs font-semibold text-slate-700 mb-2">2. Verifica mappatura colonne</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {importFieldLabels.map(([field, label]) => (
-                      <div key={field} className="flex items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-600 truncate">{label}</span>
-                        <select
-                          value={importMapping[field] || ''}
-                          onChange={(e) => setImportMapping({ ...importMapping, [field]: e.target.value })}
-                          className="w-40 rounded border border-slate-300 px-2 py-1 text-xs"
-                        >
-                          <option value="">— Ignora —</option>
-                          {importPreview.headers.map((h) => (
-                            <option key={h} value={h}>
-                              {h}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {importPreview.sample_rows.length > 0 && (
-                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-50 border-b border-slate-200">
-                        <tr>
-                          {importPreview.headers.map((h) => (
-                            <th key={h} className="px-2 py-1.5 font-medium text-slate-600 whitespace-nowrap">
-                              {h}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {importPreview.sample_rows.map((r, idx) => (
-                          <tr key={idx}>
-                            {r.map((cell, ci) => (
-                              <td key={ci} className="px-2 py-1 text-slate-700 whitespace-nowrap">
-                                {cell}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowImport(false)}
-                    className="px-3 py-2 text-sm text-slate-600"
-                  >
-                    Annulla
-                  </button>
-                  <button
-                    disabled={importing}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50"
-                  >
-                    {importing ? 'Importazione...' : `Importa ${importPreview.total_rows} righe`}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {importResult && (
-              <div className="space-y-3 pt-2 border-t border-slate-100">
-                <div className="grid grid-cols-3 gap-2 text-center">
-                  <div className="bg-emerald-50 rounded-lg p-3">
-                    <div className="text-lg font-bold text-emerald-700">{importResult.created}</div>
-                    <div className="text-xs text-emerald-800">Creati</div>
-                  </div>
-                  <div className="bg-blue-50 rounded-lg p-3">
-                    <div className="text-lg font-bold text-blue-700">{importResult.updated}</div>
-                    <div className="text-xs text-blue-800">Aggiornati</div>
-                  </div>
-                  <div className="bg-slate-100 rounded-lg p-3">
-                    <div className="text-lg font-bold text-slate-700">{importResult.skipped}</div>
-                    <div className="text-xs text-slate-600">Saltati</div>
-                  </div>
-                </div>
-                {importResult.errors.length > 0 && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1 max-h-36 overflow-y-auto">
-                    {importResult.errors.map((er, i) => (
-                      <div key={i}>
-                        Riga {er.row}: {er.message}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <div className="flex justify-end">
-                  <button
-                    onClick={() => setShowImport(false)}
-                    className="bg-slate-900 text-white px-4 py-2 rounded-lg text-sm font-medium"
-                  >
-                    Chiudi
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <ImportWizardModal onClose={() => setShowImport(false)} onImported={load} />
       )}
     </div>
   )

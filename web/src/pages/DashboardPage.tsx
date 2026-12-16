@@ -1,144 +1,448 @@
 import { useEffect, useState } from 'react'
-import { Users, Layers, Wallet, HeartPulse, Calendar, AlertTriangle } from 'lucide-react'
+import {
+  Calendar,
+  ChevronRight,
+  CornerDownLeft,
+  Eye,
+  EyeOff,
+  HeartPulse,
+  Inbox,
+  Plus,
+  Trash2,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react'
 import { apiFetch, formatDateIT, formatEuro, type DashboardData } from '../lib/api'
 
-export function DashboardPage({ onNavigate }: { onNavigate: (tab: string) => void }) {
+interface QuickNote {
+  id: string
+  text: string
+  done: boolean
+}
+
+const NOTES_KEY = 'miaasd_dashboard_notes_v1'
+
+function loadNotes(): QuickNote[] {
+  try {
+    const raw = localStorage.getItem(NOTES_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function getInitials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return '?'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+}
+
+function formatTodayIT() {
+  const s = new Intl.DateTimeFormat('it-IT', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  }).format(new Date())
+  return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+export function DashboardPage({
+  seasonName,
+  onNavigate,
+}: {
+  seasonName?: string
+  onNavigate: (tab: string) => void
+}) {
   const [data, setData] = useState<DashboardData | null>(null)
+  const [hideMoney, setHideMoney] = useState(false)
+  const [notes, setNotes] = useState<QuickNote[]>(() => loadNotes())
+  const [noteInput, setNoteInput] = useState('')
 
   useEffect(() => {
     apiFetch<DashboardData>('/api/dashboard').then(setData).catch(() => {})
   }, [])
 
-  if (!data) {
-    return <div className="text-slate-500 text-sm">Caricamento panoramica...</div>
+  function persistNotes(next: QuickNote[]) {
+    setNotes(next)
+    try {
+      localStorage.setItem(NOTES_KEY, JSON.stringify(next))
+    } catch {
+      // ignore storage quota errors
+    }
   }
+
+  function addNote(e: React.FormEvent) {
+    e.preventDefault()
+    const text = noteInput.trim()
+    if (!text) return
+    persistNotes([{ id: String(Date.now()), text, done: false }, ...notes])
+    setNoteInput('')
+  }
+
+  function toggleNote(id: string) {
+    persistNotes(notes.map((n) => (n.id === id ? { ...n, done: !n.done } : n)))
+  }
+
+  function removeNote(id: string) {
+    persistNotes(notes.filter((n) => n.id !== id))
+  }
+
+  if (!data) {
+    return <div className="text-slate-500 text-sm py-8">Caricamento panoramica...</div>
+  }
+
+  const mask = (v: string) => (hideMoney ? '••••' : v)
+  const expiredAndMissing = data.medical.expired + data.medical.missing
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-900">Dashboard</h2>
-        <p className="text-sm text-slate-500">Panoramica della stagione attiva</p>
+      {/* Page Heading */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Dashboard</h1>
+        {seasonName && (
+          <span className="text-xs text-slate-500">
+            Stagione sportiva <strong className="text-slate-700">{seasonName}</strong>
+          </span>
+        )}
       </div>
 
-      {/* KPI cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <button
-          onClick={() => onNavigate('athletes')}
-          className="text-left bg-white p-5 rounded-xl border border-slate-200 hover:border-emerald-300 transition"
-        >
-          <div className="flex items-center justify-between text-slate-500 text-sm mb-2">
-            <span>Atleti attivi</span>
-            <Users className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-3xl font-bold text-slate-900">{data.athletes_count}</div>
-        </button>
+      {/* Top Status Strip (Golee-style "Stato della società") */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
+        <div className="text-sm font-semibold text-slate-800 mb-3">Stato della società</div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            onClick={() => onNavigate('club')}
+            className="text-left rounded-xl border border-slate-200/80 bg-slate-50/60 hover:bg-slate-50 hover:border-slate-300 p-3 transition"
+          >
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Stagione</div>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span className="truncate">Attiva: {seasonName || 'Configura'}</span>
+            </div>
+          </button>
 
-        <button
-          onClick={() => onNavigate('groups')}
-          className="text-left bg-white p-5 rounded-xl border border-slate-200 hover:border-emerald-300 transition"
-        >
-          <div className="flex items-center justify-between text-slate-500 text-sm mb-2">
-            <span>Gruppi / Squadre</span>
-            <Layers className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-3xl font-bold text-slate-900">{data.groups_count}</div>
-        </button>
+          <button
+            onClick={() => onNavigate('finance')}
+            className="text-left rounded-xl border border-slate-200/80 bg-slate-50/60 hover:bg-slate-50 hover:border-slate-300 p-3 transition"
+          >
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Contabilità</div>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <Wallet className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="truncate">
+                {data.outstanding_cents > 0
+                  ? `${mask(formatEuro(data.outstanding_cents))} da incassare`
+                  : 'Tutte le quote in regola'}
+              </span>
+            </div>
+          </button>
 
-        <button
-          onClick={() => onNavigate('finance')}
-          className="text-left bg-white p-5 rounded-xl border border-slate-200 hover:border-emerald-300 transition"
-        >
-          <div className="flex items-center justify-between text-slate-500 text-sm mb-2">
-            <span>Incassato</span>
-            <Wallet className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-2xl font-bold text-emerald-700">{formatEuro(data.collected_cents)}</div>
-          <div className="text-xs text-slate-500 mt-1">
-            Da incassare: <span className="font-medium text-amber-700">{formatEuro(data.outstanding_cents)}</span>
-          </div>
-        </button>
+          <button
+            onClick={() => onNavigate('athletes')}
+            className="text-left rounded-xl border border-slate-200/80 bg-slate-50/60 hover:bg-slate-50 hover:border-slate-300 p-3 transition"
+          >
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Visite mediche</div>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <HeartPulse
+                className={`w-3.5 h-3.5 shrink-0 ${expiredAndMissing > 0 ? 'text-rose-600' : 'text-emerald-600'}`}
+              />
+              <span className="truncate">
+                {data.medical.expired > 0
+                  ? `${data.medical.expired} visite scadute`
+                  : data.medical.expiring > 0
+                    ? `${data.medical.expiring} in scadenza`
+                    : data.medical.missing > 0
+                      ? `${data.medical.missing} non impostate`
+                      : 'Tutte valide'}
+              </span>
+            </div>
+          </button>
 
-        <button
-          onClick={() => onNavigate('athletes')}
-          className="text-left bg-white p-5 rounded-xl border border-slate-200 hover:border-emerald-300 transition"
-        >
-          <div className="flex items-center justify-between text-slate-500 text-sm mb-2">
-            <span>Visite mediche</span>
-            <HeartPulse className="w-4 h-4 text-rose-500" />
-          </div>
-          <div className="flex items-baseline gap-3 text-sm mt-1">
-            <span className="text-red-600 font-bold text-xl">{data.medical.expired}</span>
-            <span className="text-slate-500 text-xs">scadute</span>
-            <span className="text-amber-600 font-bold text-xl">{data.medical.expiring}</span>
-            <span className="text-slate-500 text-xs">in scadenza</span>
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {data.medical.valid} valide · {data.medical.missing} mancanti
-          </div>
-        </button>
-      </div>
-
-      {/* Details grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-semibold text-slate-900 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-500" />
-              Certificati medici da verificare
-            </h3>
-            <button onClick={() => onNavigate('athletes')} className="text-xs text-emerald-700 hover:underline">
-              Vedi atleti
-            </button>
-          </div>
-          {data.medical_alerts.length === 0 ? (
-            <p className="text-sm text-slate-500">Tutti i certificati medici sono in regola.</p>
-          ) : (
-            <ul className="divide-y divide-slate-100">
-              {data.medical_alerts.map((a) => (
-                <li key={a.athlete_id} className="py-2.5 flex items-center justify-between text-sm">
-                  <span className="font-medium text-slate-800">{a.athlete_name}</span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                      a.status === 'expired'
-                        ? 'bg-red-100 text-red-700'
-                        : a.status === 'expiring'
-                          ? 'bg-amber-100 text-amber-700'
-                          : 'bg-slate-100 text-slate-600'
-                    }`}
-                  >
-                    {a.status === 'missing' ? 'Mancante' : `Scad. ${formatDateIT(a.expires_at)}`}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
+          <button
+            onClick={() => onNavigate('calendar')}
+            className="text-left rounded-xl border border-slate-200/80 bg-slate-50/60 hover:bg-slate-50 hover:border-slate-300 p-3 transition"
+          >
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Agenda</div>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <Calendar className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+              <span className="truncate">
+                {data.upcoming_events.length === 0
+                  ? 'Nessun evento in programma'
+                  : `${data.upcoming_events.length} eventi in programma`}
+              </span>
+            </div>
+          </button>
         </div>
+      </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-semibold text-slate-900 flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-emerald-600" />
-              Prossimi eventi
-            </h3>
-            <button onClick={() => onNavigate('calendar')} className="text-xs text-emerald-700 hover:underline">
-              Apri calendario
-            </button>
+      {/* Main Overview Section ("La tua panoramica") */}
+      <div>
+        <h2 className="text-base font-semibold text-slate-800 mb-3">La tua panoramica</h2>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+          {/* Column 1: Split Atleti/Gruppi + Note e appunti */}
+          <div className="space-y-5">
+            <div className="bg-white rounded-2xl border border-slate-200/80 grid grid-cols-2 divide-x divide-slate-100 shadow-2xs overflow-hidden">
+              <button
+                onClick={() => onNavigate('athletes')}
+                className="p-5 text-left hover:bg-slate-50/80 transition group"
+              >
+                <div className="text-sm font-medium text-slate-600">Atleti</div>
+                <div className="text-3xl font-bold text-slate-900 mt-2">{data.athletes_count}</div>
+                <div className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-emerald-700 group-hover:text-emerald-800">
+                  Gestisci <ChevronRight className="w-3.5 h-3.5" />
+                </div>
+              </button>
+
+              <button
+                onClick={() => onNavigate('groups')}
+                className="p-5 text-left hover:bg-slate-50/80 transition group"
+              >
+                <div className="text-sm font-medium text-slate-600">Gruppi</div>
+                <div className="text-3xl font-bold text-slate-900 mt-2">{data.groups_count}</div>
+                <div className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-emerald-700 group-hover:text-emerald-800">
+                  Gestisci <ChevronRight className="w-3.5 h-3.5" />
+                </div>
+              </button>
+            </div>
+
+            {/* Note e appunti */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs">
+              <div className="text-sm font-semibold text-slate-800 mb-3">Note e appunti</div>
+              <form onSubmit={addNote} className="relative mb-4">
+                <input
+                  value={noteInput}
+                  onChange={(e) => setNoteInput(e.target.value)}
+                  placeholder="Appunta qui..."
+                  className="w-full pl-3 pr-9 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-emerald-500 transition"
+                />
+                <button
+                  type="submit"
+                  title="Aggiungi nota"
+                  className="absolute right-2 top-2 p-1 text-slate-400 hover:text-emerald-700"
+                >
+                  <CornerDownLeft className="w-4 h-4" />
+                </button>
+              </form>
+
+              {notes.length === 0 ? (
+                <div className="py-8 flex flex-col items-center justify-center text-center text-slate-400">
+                  <Inbox className="w-7 h-7 mb-2 stroke-[1.5]" />
+                  <p className="text-xs max-w-[200px]">Utilizza questo spazio per note e appunti di segreteria</p>
+                </div>
+              ) : (
+                <ul className="space-y-2 max-h-60 overflow-y-auto">
+                  {notes.map((n) => (
+                    <li
+                      key={n.id}
+                      className="flex items-start justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+                    >
+                      <label className="flex items-start gap-2 cursor-pointer flex-1 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={n.done}
+                          onChange={() => toggleNote(n.id)}
+                          className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span className={n.done ? 'line-through text-slate-400 break-words' : 'text-slate-700 break-words'}>
+                          {n.text}
+                        </span>
+                      </label>
+                      <button
+                        onClick={() => removeNote(n.id)}
+                        className="text-slate-300 hover:text-rose-500 p-0.5 shrink-0"
+                        title="Elimina nota"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
-          {data.upcoming_events.length === 0 ? (
-            <p className="text-sm text-slate-500">Nessun evento in programma.</p>
-          ) : (
-            <ul className="divide-y divide-slate-100">
-              {data.upcoming_events.map((ev) => (
-                <li key={ev.id} className="py-2.5 flex items-center justify-between text-sm">
-                  <div>
-                    <div className="font-medium text-slate-800">{ev.title}</div>
-                    {ev.location && <div className="text-xs text-slate-500">{ev.location}</div>}
-                  </div>
-                  <span className="text-xs text-slate-600">{ev.starts_at.replace('T', ' ').slice(0, 16)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+
+          {/* Column 2: Flussi di cassa + Visite mediche */}
+          <div className="space-y-5">
+            {/* Flussi di cassa */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs">
+              <div className="flex items-center justify-between mb-4">
+                <div className="text-sm font-semibold text-slate-800">Flussi di cassa</div>
+                <button
+                  onClick={() => setHideMoney((v) => !v)}
+                  title={hideMoney ? 'Mostra importi' : 'Nascondi importi'}
+                  className="text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-100 transition"
+                >
+                  {hideMoney ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <button
+                  onClick={() => onNavigate('finance')}
+                  className="w-full flex items-center justify-between text-left hover:bg-slate-50 -mx-2 px-2 py-1.5 rounded-lg transition"
+                >
+                  <span className="flex items-center gap-2 text-sm font-medium text-slate-800">
+                    <span className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-700 inline-flex items-center justify-center">
+                      <TrendingUp className="w-3 h-3" />
+                    </span>
+                    Totale incassato
+                  </span>
+                  <span className="text-sm font-bold text-emerald-700">{mask(formatEuro(data.collected_cents))}</span>
+                </button>
+
+                <button
+                  onClick={() => onNavigate('finance')}
+                  className="w-full flex items-center justify-between text-left hover:bg-slate-50 -mx-2 px-2 py-1 rounded-lg transition text-xs text-slate-500"
+                >
+                  <span className="pl-7">Da incassare</span>
+                  <span className="font-semibold text-amber-700">{mask(formatEuro(data.outstanding_cents))}</span>
+                </button>
+
+                <div className="border-t border-slate-100 pt-2.5 flex items-center justify-between text-xs text-slate-500">
+                  <span>Totale previsto stagione</span>
+                  <span className="font-semibold text-slate-800">{mask(formatEuro(data.total_due_cents))}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Visite mediche */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs">
+              <div className="flex items-center justify-between mb-4">
+                <div className="text-sm font-semibold text-slate-800">Visite mediche</div>
+                <button
+                  onClick={() => onNavigate('athletes')}
+                  className="text-xs font-medium text-emerald-700 hover:underline"
+                >
+                  Vedi tutte
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2 text-center mb-4">
+                <button
+                  onClick={() => onNavigate('athletes')}
+                  className="flex flex-col items-center p-1.5 rounded-xl hover:bg-slate-50 transition"
+                >
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-700">
+                    {data.medical.expired}
+                  </span>
+                  <span className="text-[11px] text-slate-500 mt-1">scadute</span>
+                </button>
+                <button
+                  onClick={() => onNavigate('athletes')}
+                  className="flex flex-col items-center p-1.5 rounded-xl hover:bg-slate-50 transition"
+                >
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-700">
+                    {data.medical.expiring}
+                  </span>
+                  <span className="text-[11px] text-slate-500 mt-1">in scadenza</span>
+                </button>
+                <button
+                  onClick={() => onNavigate('athletes')}
+                  className="flex flex-col items-center p-1.5 rounded-xl hover:bg-slate-50 transition"
+                >
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600">
+                    {data.medical.missing}
+                  </span>
+                  <span className="text-[11px] text-slate-500 mt-1">mancanti</span>
+                </button>
+                <button
+                  onClick={() => onNavigate('athletes')}
+                  className="flex flex-col items-center p-1.5 rounded-xl hover:bg-slate-50 transition"
+                >
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700">
+                    {data.medical.valid}
+                  </span>
+                  <span className="text-[11px] text-slate-500 mt-1">valide</span>
+                </button>
+              </div>
+
+              {data.medical_alerts.length === 0 ? (
+                <div className="py-5 text-center text-xs text-slate-400">
+                  Tutti i certificati medici sono in regola.
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {data.medical_alerts.slice(0, 6).map((a) => (
+                    <li key={a.athlete_id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <button
+                        onClick={() => onNavigate('athletes')}
+                        className="flex items-center gap-2.5 min-w-0 text-left group"
+                      >
+                        <span className="w-7 h-7 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold flex items-center justify-center shrink-0">
+                          {getInitials(a.athlete_name)}
+                        </span>
+                        <span className="font-medium text-emerald-800 group-hover:underline truncate">
+                          {a.athlete_name}
+                        </span>
+                      </button>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${
+                          a.status === 'expired'
+                            ? 'bg-rose-100 text-rose-700'
+                            : a.status === 'expiring'
+                              ? 'bg-amber-100 text-amber-700'
+                              : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {a.status === 'missing' ? 'Mancante' : formatDateIT(a.expires_at)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {/* Column 3: Calendario / Prossimi eventi */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="text-sm font-semibold text-slate-800 truncate">{formatTodayIT()}</div>
+              <span className="text-xs text-slate-400 shrink-0">({data.upcoming_events.length} Eventi)</span>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100">
+              <button
+                onClick={() => onNavigate('calendar')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
+              >
+                <Plus className="w-3.5 h-3.5" /> Nuovo evento
+              </button>
+              <button
+                onClick={() => onNavigate('calendar')}
+                className="text-xs font-medium text-emerald-700 hover:underline"
+              >
+                Apri calendario
+              </button>
+            </div>
+
+            {data.upcoming_events.length === 0 ? (
+              <div className="py-12 flex flex-col items-center justify-center text-center text-slate-400">
+                <Inbox className="w-7 h-7 mb-2 stroke-[1.5]" />
+                <p className="text-xs max-w-[200px]">Nessun evento in programma nei prossimi giorni</p>
+              </div>
+            ) : (
+              <ul className="space-y-2.5">
+                {data.upcoming_events.map((ev) => (
+                  <li
+                    key={ev.id}
+                    onClick={() => onNavigate('calendar')}
+                    className="p-3 rounded-xl border border-slate-100 bg-slate-50/70 hover:bg-slate-50 hover:border-slate-200 cursor-pointer transition"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800 truncate">{ev.title}</span>
+                      <span className="text-[11px] font-medium text-emerald-700 shrink-0">
+                        {ev.starts_at.replace('T', ' ').slice(5, 16)}
+                      </span>
+                    </div>
+                    {ev.location && <div className="text-[11px] text-slate-500 mt-0.5 truncate">{ev.location}</div>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       </div>
     </div>
