@@ -1,6 +1,6 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play, Globe } from 'lucide-react'
-import { apiFetch, uploadAttachment, type Club, type Season } from '../lib/api'
+import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play, Globe, CreditCard, Copy, Check } from 'lucide-react'
+import { apiFetch, calculateStripeFee, formatEuro, uploadAttachment, type Club, type Season, type StripePaymentSettings } from '../lib/api'
 
 interface BridgeSettings {
   enabled: boolean
@@ -32,7 +32,7 @@ interface NotifySettings {
   fee_body: string
 }
 
-type ClubTab = 'fiscal' | 'brand' | 'seasons' | 'notifications' | 'bridge'
+type ClubTab = 'fiscal' | 'brand' | 'seasons' | 'notifications' | 'payments' | 'bridge'
 
 export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => void }) {
   const [clubTab, setClubTab] = useState<ClubTab>('fiscal')
@@ -48,12 +48,22 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
   const [notif, setNotif] = useState<NotifySettings | null>(null)
   const [notifMsg, setNotifMsg] = useState('')
   const [bridge, setBridge] = useState<BridgeSettings | null>(null)
+  const [stripeCfg, setStripeCfg] = useState<StripePaymentSettings | null>(null)
+  const [stripeSecretInput, setStripeSecretInput] = useState('')
+  const [stripeWebhookInput, setStripeWebhookInput] = useState('')
+  const [stripeMsg, setStripeMsg] = useState('')
+  const [stripeErr, setStripeErr] = useState('')
+  const [stripeTesting, setStripeTesting] = useState(false)
+  const [webhookCopied, setWebhookCopied] = useState(false)
+  const [wallets, setWallets] = useState<{ id: string; name: string }[]>([])
 
   function load() {
     apiFetch<Club>('/api/club').then(setClub).catch(() => {})
     apiFetch<Season[]>('/api/seasons').then(setSeasons).catch(() => {})
     apiFetch<NotifySettings>('/api/notifications/settings').then(setNotif).catch(() => {})
     apiFetch<BridgeSettings>('/api/bridge/settings').then(setBridge).catch(() => {})
+    apiFetch<StripePaymentSettings>('/api/payments/stripe/settings').then(setStripeCfg).catch(() => {})
+    apiFetch<{ id: string; name: string }[]>('/api/wallets').then(setWallets).catch(() => {})
   }
 
   useEffect(load, [])
@@ -177,6 +187,64 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
     )
   }
 
+  async function saveStripe(e: FormEvent) {
+    e.preventDefault()
+    if (!stripeCfg) return
+    setStripeMsg('')
+    setStripeErr('')
+    try {
+      const updated = await apiFetch<StripePaymentSettings>('/api/payments/stripe/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: stripeCfg.enabled,
+          publishable_key: stripeCfg.publishable_key,
+          secret_key: stripeSecretInput.trim(),
+          webhook_secret: stripeWebhookInput.trim(),
+          fee_mode: stripeCfg.fee_mode,
+          fee_percent_bps: stripeCfg.fee_percent_bps,
+          fee_fixed_cents: stripeCfg.fee_fixed_cents,
+          default_wallet_id: stripeCfg.default_wallet_id,
+        }),
+      })
+      setStripeCfg(updated)
+      setStripeSecretInput('')
+      setStripeWebhookInput('')
+      setStripeMsg('Impostazioni Stripe salvate.')
+    } catch (err: any) {
+      setStripeErr(err.message || 'Errore salvataggio impostazioni Stripe')
+    }
+  }
+
+  async function testStripeConnection() {
+    setStripeMsg('')
+    setStripeErr('')
+    setStripeTesting(true)
+    try {
+      const res = await apiFetch<{
+        ok: boolean
+        account_id: string
+        email: string
+        business_name: string
+        charges_enabled: boolean
+        live_mode: boolean
+      }>('/api/payments/stripe/test', {
+        method: 'POST',
+        body: JSON.stringify({ secret_key: stripeSecretInput.trim() }),
+      })
+      const modeLabel = res.live_mode ? 'LIVE' : 'TEST'
+      const namePart = res.business_name || res.email || res.account_id
+      setStripeMsg(
+        `Connessione Stripe riuscita (${modeLabel}): ${namePart} · ID ${res.account_id} · Addebiti ${
+          res.charges_enabled ? 'attivi' : 'non ancora attivi'
+        }`
+      )
+    } catch (err: any) {
+      setStripeErr(err.message || 'Test connessione Stripe fallito')
+    } finally {
+      setStripeTesting(false)
+    }
+  }
+
   if (!club) return <div className="text-sm text-slate-500">Caricamento dati società...</div>
 
   const clubTabs: { id: ClubTab; label: string }[] = [
@@ -184,6 +252,7 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
     { id: 'brand', label: 'Logo & Firma presidente' },
     { id: 'seasons', label: 'Stagioni sportive' },
     { id: 'notifications', label: 'Email & Promemoria' },
+    { id: 'payments', label: 'Pagamenti Stripe' },
     { id: 'bridge', label: 'Bridge HTTPS & Backup' },
   ]
 
@@ -873,6 +942,188 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
           </button>
         </form>
       )}
+
+      {/* Direct Club Stripe Checkout Settings (MIAASD-27) */}
+      {clubTab === 'payments' && stripeCfg && (() => {
+        const webhookFullURL = `${window.location.origin}${stripeCfg.webhook_path}`
+        const sample = calculateStripeFee(10000, stripeCfg.fee_mode, stripeCfg.fee_percent_bps, stripeCfg.fee_fixed_cents)
+        return (
+          <form onSubmit={saveStripe} className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-5 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className="w-5 h-5 text-emerald-600" />
+                <div>
+                  <h3 className="font-semibold text-slate-900">Incasso Quote Online con Stripe (0% commissioni MiaASD)</h3>
+                  <p className="text-xs text-slate-500">
+                    Collega il conto Stripe della tua società: i soci pagano dal Portale o da Link diretto, le rate si riconciliano e le ricevute vengono emesse in automatico.
+                  </p>
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={stripeCfg.enabled}
+                  onChange={(e) => setStripeCfg({ ...stripeCfg, enabled: e.target.checked })}
+                />
+                Attivo
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <label className="block text-xs font-medium text-slate-600">
+                Publishable Key (pk_live_... o pk_test_...)
+                <input
+                  placeholder="pk_live_..."
+                  value={stripeCfg.publishable_key}
+                  onChange={(e) => setStripeCfg({ ...stripeCfg, publishable_key: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-600">
+                Secret Key {stripeCfg.has_secret_key && <span className="text-emerald-700 font-normal">(salvata {stripeCfg.secret_key_hint})</span>}
+                <input
+                  type="password"
+                  placeholder={stripeCfg.has_secret_key ? 'Lascia vuoto per mantenere quella salvata' : 'sk_live_... o sk_test_...'}
+                  value={stripeSecretInput}
+                  onChange={(e) => setStripeSecretInput(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-600">
+                Webhook Signing Secret {stripeCfg.has_webhook_secret && <span className="text-emerald-700 font-normal">(salvato {stripeCfg.webhook_secret_hint})</span>}
+                <input
+                  type="password"
+                  placeholder={stripeCfg.has_webhook_secret ? 'Lascia vuoto per mantenere quello salvato' : 'whsec_...'}
+                  value={stripeWebhookInput}
+                  onChange={(e) => setStripeWebhookInput(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-600">
+                Conto / Cassa di accredito automatico
+                <select
+                  value={stripeCfg.default_wallet_id}
+                  onChange={(e) => setStripeCfg({ ...stripeCfg, default_wallet_id: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  <option value="">Conto principale predefinito</option>
+                  {wallets.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2">
+              <div className="text-xs font-semibold text-slate-700">Endpoint Webhook da configurare su Stripe Dashboard</div>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 text-xs bg-white border border-slate-200 rounded-lg px-3 py-2 font-mono text-slate-800 break-all">
+                  {webhookFullURL}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(webhookFullURL)
+                    setWebhookCopied(true)
+                    setTimeout(() => setWebhookCopied(false), 2000)
+                  }}
+                  className="inline-flex items-center gap-1 border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-3 py-2 rounded-lg text-xs font-medium"
+                >
+                  {webhookCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {webhookCopied ? 'Copiato' : 'Copia'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Eventi consigliati: <code className="font-mono">checkout.session.completed</code> e <code className="font-mono">checkout.session.async_payment_succeeded</code>.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+              <div className="text-sm font-semibold text-slate-900">Gestione commissioni Stripe</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer ${stripeCfg.fee_mode === 'club_absorbs' ? 'border-emerald-500 bg-emerald-50/40' : 'border-slate-200'}`}>
+                  <input
+                    type="radio"
+                    name="fee_mode"
+                    checked={stripeCfg.fee_mode === 'club_absorbs'}
+                    onChange={() => setStripeCfg({ ...stripeCfg, fee_mode: 'club_absorbs' })}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">La società assorbe le commissioni</div>
+                    <div className="text-[11px] text-slate-500">Il socio paga esattamente l’importo della quota.</div>
+                  </div>
+                </label>
+                <label className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer ${stripeCfg.fee_mode === 'member_pays' ? 'border-emerald-500 bg-emerald-50/40' : 'border-slate-200'}`}>
+                  <input
+                    type="radio"
+                    name="fee_mode"
+                    checked={stripeCfg.fee_mode === 'member_pays'}
+                    onChange={() => setStripeCfg({ ...stripeCfg, fee_mode: 'member_pays' })}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">Il socio copre le commissioni Stripe</div>
+                    <div className="text-[11px] text-slate-500">La commissione viene aggiunta al checkout così la società incassa il 100% netto.</div>
+                  </div>
+                </label>
+              </div>
+
+              {stripeCfg.fee_mode === 'member_pays' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <label className="block text-xs font-medium text-slate-600">
+                    Percentuale Stripe (punti base: 150 = 1,50%)
+                    <input
+                      type="number"
+                      min={0}
+                      max={1500}
+                      value={stripeCfg.fee_percent_bps}
+                      onChange={(e) => setStripeCfg({ ...stripeCfg, fee_percent_bps: parseInt(e.target.value, 10) || 0 })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium text-slate-600">
+                    Quota fissa Stripe (centesimi: 25 = 0,25 €)
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      value={stripeCfg.fee_fixed_cents}
+                      onChange={(e) => setStripeCfg({ ...stripeCfg, fee_fixed_cents: parseInt(e.target.value, 10) || 0 })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2">
+                Esempio su quota <strong>€100,00</strong>: il socio paga <strong>{formatEuro(sample.totalCents)}</strong>
+                {sample.feeCents > 0 ? ` (di cui ${formatEuro(sample.feeCents)} commissioni Stripe)` : ' (nessun sovrapprezzo)'} · quota accreditata <strong>€100,00</strong>.
+              </div>
+            </div>
+
+            {stripeMsg && <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">{stripeMsg}</div>}
+            {stripeErr && <div className="text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">{stripeErr}</div>}
+
+            <div className="flex flex-wrap gap-2">
+              <button className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium">
+                Salva impostazioni Stripe
+              </button>
+              <button
+                type="button"
+                disabled={stripeTesting}
+                onClick={testStripeConnection}
+                className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 px-4 py-2 rounded-lg text-sm font-medium"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                {stripeTesting ? 'Verifica in corso...' : 'Testa connessione Stripe'}
+              </button>
+            </div>
+          </form>
+        )
+      })()}
     </div>
   )
 }

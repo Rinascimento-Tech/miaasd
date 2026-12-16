@@ -6,13 +6,17 @@ import (
 )
 
 type Transaction struct {
-	ID            string `json:"id"`
-	OrderID       string `json:"order_id"`
-	AmountCents   int64  `json:"amount_cents"`
-	Method        string `json:"method"`
-	PaidAt        string `json:"paid_at"`
-	ReceiptNumber string `json:"receipt_number"`
-	Notes         string `json:"notes"`
+	ID               string `json:"id"`
+	OrderID          string `json:"order_id"`
+	AmountCents      int64  `json:"amount_cents"`
+	Method           string `json:"method"`
+	PaidAt           string `json:"paid_at"`
+	ReceiptNumber    string `json:"receipt_number"`
+	ExternalProvider string `json:"external_provider,omitempty"`
+	ExternalRef      string `json:"external_ref,omitempty"`
+	FeeCents         int64  `json:"fee_cents,omitempty"`
+	FeeMode          string `json:"fee_mode,omitempty"`
+	Notes            string `json:"notes"`
 }
 
 type Order struct {
@@ -63,7 +67,8 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 
 	txMap := map[string][]Transaction{}
 	tRows, err := s.DB.Query(`
-		SELECT t.id, t.order_id, t.amount_cents, t.method, t.paid_at, t.receipt_number, t.notes
+		SELECT t.id, t.order_id, t.amount_cents, t.method, t.paid_at, t.receipt_number,
+		       t.external_provider, t.external_ref, t.fee_cents, t.fee_mode, t.notes
 		FROM transactions t
 		JOIN orders o ON o.id = t.order_id
 		WHERE o.org_id = ? AND o.season_id = ?
@@ -72,7 +77,8 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		for tRows.Next() {
 			var t Transaction
-			if err := tRows.Scan(&t.ID, &t.OrderID, &t.AmountCents, &t.Method, &t.PaidAt, &t.ReceiptNumber, &t.Notes); err == nil {
+			if err := tRows.Scan(&t.ID, &t.OrderID, &t.AmountCents, &t.Method, &t.PaidAt, &t.ReceiptNumber,
+				&t.ExternalProvider, &t.ExternalRef, &t.FeeCents, &t.FeeMode, &t.Notes); err == nil {
 				txMap[t.OrderID] = append(txMap[t.OrderID], t)
 			}
 		}

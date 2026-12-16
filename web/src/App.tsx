@@ -29,6 +29,7 @@ import { ClubSettingsPage } from './pages/ClubSettingsPage'
 import { StaffPage } from './pages/StaffPage'
 import { DocumentsPage } from './pages/DocumentsPage'
 import { GovernancePage, MemberPortalPage } from './pages/GovernancePage'
+import { PublicPayPage } from './pages/PublicPayPage'
 
 type NavSection = 'top' | 'club' | 'members' | 'accounting'
 
@@ -73,6 +74,10 @@ export default function App() {
   if (path.startsWith('/portal/')) {
     const token = path.replace('/portal/', '').split('/')[0]
     return <MemberPortalPage token={token} />
+  }
+  if (path.startsWith('/pay/')) {
+    const token = path.replace('/pay/', '').split('/')[0]
+    return <PublicPayPage token={token} />
   }
   return <AuthenticatedApp />
 }

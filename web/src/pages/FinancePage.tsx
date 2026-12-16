@@ -10,6 +10,7 @@ import {
   Layers,
   Wallet as WalletIcon,
   FileSpreadsheet,
+  Link2,
 } from 'lucide-react'
 import { apiFetch, formatDateIT, formatEuro, type Athlete, type Group, type Order, type Receipt } from '../lib/api'
 
@@ -134,6 +135,7 @@ interface Tax730Cert {
 
 export function FinancePage() {
   const [subtab, setSubtab] = useState<'orders' | 'plans' | 'accounting' | 'reports'>('orders')
+  const [copiedPayOrderId, setCopiedPayOrderId] = useState('')
   const [orders, setOrders] = useState<Order[]>([])
   const [athletes, setAthletes] = useState<Athlete[]>([])
   const [groups, setGroups] = useState<Group[]>([])
@@ -337,6 +339,14 @@ export function FinancePage() {
     setTax730Cert(cert)
   }
 
+  async function copyPaymentLink(orderId: string) {
+    const res = await apiFetch<{ pay_url: string }>(`/api/orders/${orderId}/payment-link`, { method: 'POST' })
+    const fullURL = `${window.location.origin}${res.pay_url}`
+    await navigator.clipboard?.writeText(fullURL).catch(() => {})
+    setCopiedPayOrderId(orderId)
+    setTimeout(() => setCopiedPayOrderId((cur) => (cur === orderId ? '' : cur)), 2500)
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 no-print">
@@ -413,23 +423,36 @@ export function FinancePage() {
                     </td>
                     <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                       {o.status !== 'paid' && (
-                        <button
-                          onClick={() => {
-                            setPayOrder(o)
-                            setPayEuro(String((o.amount_cents - o.paid_cents) / 100))
-                          }}
-                          className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg text-xs font-medium"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Incassa
-                        </button>
+                        <>
+                          <button
+                            onClick={() => copyPaymentLink(o.id)}
+                            title="Genera e copia link di pagamento Stripe"
+                            className="inline-flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-lg text-xs font-medium"
+                          >
+                            <Link2 className="w-3.5 h-3.5" /> {copiedPayOrderId === o.id ? 'Link copiato!' : 'Link paga'}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setPayOrder(o)
+                              setPayEuro(String((o.amount_cents - o.paid_cents) / 100))
+                            }}
+                            className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg text-xs font-medium"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Incassa
+                          </button>
+                        </>
                       )}
                       {o.transactions.map((tx) => (
                         <button
                           key={tx.id}
                           onClick={() => openReceipt(tx.id)}
+                          title={tx.external_ref ? `Stripe: ${tx.external_ref}` : undefined}
                           className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1 rounded-lg text-xs"
                         >
                           <ReceiptIcon className="w-3.5 h-3.5" /> {tx.receipt_number}
+                          {tx.external_provider === 'stripe' && (
+                            <span className="text-[10px] font-semibold text-indigo-700">Stripe</span>
+                          )}
                         </button>
                       ))}
                     </td>

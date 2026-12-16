@@ -211,11 +211,14 @@ func (s *Server) handlePublicPortalOverview(w http.ResponseWriter, r *http.Reque
 
 	// Orders summary
 	type portalOrder struct {
-		ID          string `json:"id"`
-		Title       string `json:"title"`
-		AmountCents int64  `json:"amount_cents"`
-		PaidCents   int64  `json:"paid_cents"`
-		DueDate     string `json:"due_date"`
+		ID             string                 `json:"id"`
+		Title          string                 `json:"title"`
+		AmountCents    int64                  `json:"amount_cents"`
+		PaidCents      int64                  `json:"paid_cents"`
+		RemainingCents int64                  `json:"remaining_cents"`
+		Status         string                 `json:"status"`
+		DueDate        string                 `json:"due_date"`
+		Receipts       []publicReceiptSummary `json:"receipts"`
 	}
 	orders := []portalOrder{}
 	oRows, err := s.DB.Query(`
@@ -228,11 +231,28 @@ func (s *Server) handlePublicPortalOverview(w http.ResponseWriter, r *http.Reque
 		for oRows.Next() {
 			var po portalOrder
 			if err := oRows.Scan(&po.ID, &po.Title, &po.AmountCents, &po.PaidCents, &po.DueDate); err == nil {
+				rem := po.AmountCents - po.PaidCents
+				if rem < 0 {
+					rem = 0
+				}
+				po.RemainingCents = rem
+				switch {
+				case rem == 0 && po.AmountCents > 0:
+					po.Status = "paid"
+				case po.PaidCents > 0:
+					po.Status = "partial"
+				default:
+					po.Status = "unpaid"
+				}
+				po.Receipts = s.listOrderReceiptSummaries(orgID, po.ID)
 				orders = append(orders, po)
 			}
 		}
 		oRows.Close()
 	}
+
+	stripeCfg := s.loadStripePaymentSettings(orgID)
+	stripeEnabled := stripeCfg.Enabled && strings.TrimSpace(stripeCfg.SecretKey) != ""
 
 	// Announcements targeted to all or athlete's groups
 	anns := []Announcement{}
@@ -261,6 +281,10 @@ func (s *Server) handlePublicPortalOverview(w http.ResponseWriter, r *http.Reque
 		"medical_expires_at": medExp,
 		"medical_type":       medType,
 		"qr_token":           qrToken,
+		"stripe_enabled":     stripeEnabled,
+		"fee_mode":           stripeCfg.FeeMode,
+		"fee_percent_bps":    stripeCfg.FeePercentBps,
+		"fee_fixed_cents":    stripeCfg.FeeFixedCents,
 		"events":             events,
 		"orders":             orders,
 		"announcements":      anns,

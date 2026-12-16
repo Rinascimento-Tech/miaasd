@@ -109,7 +109,45 @@ export interface Transaction {
   method: string
   paid_at: string
   receipt_number: string
+  external_provider?: string
+  external_ref?: string
+  fee_cents?: number
+  fee_mode?: string
   notes: string
+}
+
+export interface StripePaymentSettings {
+  enabled: boolean
+  publishable_key: string
+  secret_key?: string
+  webhook_secret?: string
+  has_secret_key: boolean
+  has_webhook_secret: boolean
+  secret_key_hint: string
+  webhook_secret_hint: string
+  fee_mode: 'club_absorbs' | 'member_pays'
+  fee_percent_bps: number
+  fee_fixed_cents: number
+  default_wallet_id: string
+  webhook_path: string
+  updated_at: string
+}
+
+export function calculateStripeFee(
+  baseCents: number,
+  feeMode: string,
+  feePercentBps: number,
+  feeFixedCents: number
+): { feeCents: number; totalCents: number } {
+  if (baseCents <= 0) return { feeCents: 0, totalCents: 0 }
+  if (feeMode !== 'member_pays') return { feeCents: 0, totalCents: baseCents }
+  const bps = Math.max(0, Math.min(1500, Math.round(feePercentBps || 0)))
+  const fixed = Math.max(0, Math.min(500, Math.round(feeFixedCents || 0)))
+  if (bps === 0 && fixed === 0) return { feeCents: 0, totalCents: baseCents }
+  const den = 10000 - bps
+  const num = (baseCents + fixed) * 10000
+  const total = Math.floor((num + den - 1) / den)
+  return { feeCents: total - baseCents, totalCents: total }
 }
 
 export interface Order {

@@ -26,6 +26,7 @@ type Server struct {
 	Store           storage.Store
 	Bridge          *bridge.Client
 	AllowLocalRelay bool
+	StripeAPIBase   string
 	storeMu         sync.Mutex
 }
 
@@ -52,6 +53,10 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/public/invite/{token}", s.handlePublicAcceptInvite)
 	mux.HandleFunc("GET /api/public/portal/{token}", s.handlePublicPortalOverview)
 	mux.HandleFunc("POST /api/public/portal/{token}/rsvp", s.handlePublicPortalRSVP)
+	mux.HandleFunc("POST /api/public/portal/{token}/checkout", s.handlePublicPortalCheckout)
+	mux.HandleFunc("GET /api/public/pay/{token}", s.handlePublicGetPaymentLink)
+	mux.HandleFunc("POST /api/public/pay/{token}/checkout", s.handlePublicPaymentLinkCheckout)
+	mux.HandleFunc("POST /api/webhooks/stripe/{org_id}", s.handleClubStripeWebhook)
 
 	// Protected routes
 	mux.Handle("GET /api/me", s.requireAuth(s.handleMe))
@@ -100,7 +105,11 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("POST /api/orders", s.requireRole(s.handleCreateOrder, "admin", "secretary"))
 	mux.Handle("DELETE /api/orders/{id}", s.requireRole(s.handleDeleteOrder, "admin", "secretary"))
 	mux.Handle("POST /api/orders/{id}/payments", s.requireRole(s.handleRecordPayment, "admin", "secretary"))
+	mux.Handle("POST /api/orders/{id}/payment-link", s.requireRole(s.handleCreateOrderPaymentLink, "admin", "secretary"))
 	mux.Handle("GET /api/receipts/{id}", s.requireRole(s.handleGetReceipt, "admin", "secretary"))
+	mux.Handle("GET /api/payments/stripe/settings", s.requireRole(s.handleGetStripeSettings, "admin"))
+	mux.Handle("PUT /api/payments/stripe/settings", s.requireRole(s.handleUpdateStripeSettings, "admin"))
+	mux.Handle("POST /api/payments/stripe/test", s.requireRole(s.handleTestStripeConnection, "admin"))
 	mux.Handle("GET /api/finance/receipt-settings", s.requireRole(s.handleGetReceiptSettings, "admin", "secretary"))
 	mux.Handle("PUT /api/finance/receipt-settings", s.requireRole(s.handleUpdateReceiptSettings, "admin"))
 	mux.Handle("GET /api/finance/730", s.requireRole(s.handleList730Summary, "admin", "secretary"))

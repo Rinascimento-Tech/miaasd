@@ -479,6 +479,40 @@ CREATE TABLE IF NOT EXISTS staff_compensations (
 	created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS club_payment_settings (
+	org_id TEXT PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
+	enabled INTEGER NOT NULL DEFAULT 0,
+	publishable_key TEXT NOT NULL DEFAULT '',
+	secret_key TEXT NOT NULL DEFAULT '',
+	webhook_secret TEXT NOT NULL DEFAULT '',
+	fee_mode TEXT NOT NULL DEFAULT 'club_absorbs',
+	fee_percent_bps INTEGER NOT NULL DEFAULT 150,
+	fee_fixed_cents INTEGER NOT NULL DEFAULT 25,
+	default_wallet_id TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS payment_links (
+	token TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+	expires_at TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stripe_webhook_events (
+	event_id TEXT NOT NULL,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	event_type TEXT NOT NULL,
+	checkout_session_id TEXT NOT NULL DEFAULT '',
+	payment_intent_id TEXT NOT NULL DEFAULT '',
+	order_id TEXT NOT NULL DEFAULT '',
+	transaction_id TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'processed',
+	processed_at TEXT NOT NULL,
+	PRIMARY KEY (org_id, event_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -495,6 +529,8 @@ CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(org_id, entry_d
 CREATE INDEX IF NOT EXISTS idx_notif_logs_org ON notification_logs(org_id, sent_at);
 CREATE INDEX IF NOT EXISTS idx_notif_logs_dedup ON notification_logs(org_id, dedup_key);
 CREATE INDEX IF NOT EXISTS idx_cards_org_season ON membership_cards(org_id, season_id, athlete_id);
+CREATE INDEX IF NOT EXISTS idx_payment_links_org_order ON payment_links(org_id, order_id);
+CREATE INDEX IF NOT EXISTS idx_stripe_events_org_order ON stripe_webhook_events(org_id, order_id);
 `
 
 type columnMigration struct {
@@ -557,6 +593,12 @@ var columnMigrations = []columnMigration{
 	{"organizations", "bridge_slug", "TEXT NOT NULL DEFAULT ''"},
 	{"organizations", "bridge_token", "TEXT NOT NULL DEFAULT ''"},
 	{"organizations", "bridge_domain", "TEXT NOT NULL DEFAULT 'relay.miaasd.org'"},
+
+	// MIAASD-27: external payment provider reference and fee breakdown on transactions
+	{"transactions", "external_provider", "TEXT NOT NULL DEFAULT ''"},
+	{"transactions", "external_ref", "TEXT NOT NULL DEFAULT ''"},
+	{"transactions", "fee_cents", "INTEGER NOT NULL DEFAULT 0"},
+	{"transactions", "fee_mode", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(conn *sql.DB) error {
