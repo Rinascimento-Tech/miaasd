@@ -358,6 +358,10 @@ func (s *Server) handleQRCheckinScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	attendanceRecorded := false
+	creditCost := 0
+	creditsDeducted := 0
+	creditsRemaining := athleteAvailableCreditsQ(s.DB, p.OrgID, athleteID, today)
+	creditsInsufficient := false
 	eventID := cleanStr(req.EventID)
 	if eventID != "" {
 		var evGroupID string
@@ -369,24 +373,50 @@ func (s *Server) handleQRCheckinScan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "Evento non appartenente ai tuoi gruppi")
 			return
 		}
-		_, err := s.DB.Exec(`
-			INSERT INTO attendances (event_id, athlete_id, status, updated_at)
-			VALUES (?, ?, 'present', ?)
-			ON CONFLICT(event_id, athlete_id) DO UPDATE SET status = 'present', updated_at = excluded.updated_at
-		`, eventID, athleteID, nowISO())
+		tx, err := s.DB.Begin()
 		if err == nil {
-			attendanceRecorded = true
+			nowT := s.now()
+			_, err = tx.Exec(`
+				INSERT INTO attendances (event_id, athlete_id, status, updated_at)
+				VALUES (?, ?, 'present', ?)
+				ON CONFLICT(event_id, athlete_id) DO UPDATE SET status = 'present', updated_at = excluded.updated_at
+			`, eventID, athleteID, nowT.UTC().Format(time.RFC3339))
+			if err == nil {
+				if cres, cerr := syncEventAttendanceCreditsTx(tx, p.OrgID, eventID, athleteID, "present", nowT); cerr == nil {
+					creditCost = cres.CreditCost
+					if cres.Delta < 0 {
+						creditsDeducted = -cres.Delta
+					}
+					creditsRemaining = cres.Remaining
+					creditsInsufficient = cres.Insufficient
+				}
+				if err := tx.Commit(); err == nil {
+					attendanceRecorded = true
+				}
+			} else {
+				_ = tx.Rollback()
+			}
+		}
+		if creditsInsufficient {
+			if light == "green" {
+				light = "yellow"
+			}
+			reasons = append(reasons, fmt.Sprintf("Crediti carnet insufficienti (richiesti %d, disponibili %d)", creditCost, creditsRemaining))
 		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"athlete_id":          athleteID,
-		"athlete_name":        athleteName,
-		"status":              light, // green | yellow | red
-		"medical_status":      medStatus,
-		"medical_expires_at":  medExp,
-		"overdue_orders":      overdueOrders,
-		"reasons":             reasons,
-		"attendance_recorded": attendanceRecorded,
+		"athlete_id":           athleteID,
+		"athlete_name":         athleteName,
+		"status":               light, // green | yellow | red
+		"medical_status":       medStatus,
+		"medical_expires_at":   medExp,
+		"overdue_orders":       overdueOrders,
+		"reasons":              reasons,
+		"attendance_recorded":  attendanceRecorded,
+		"credit_cost":          creditCost,
+		"credits_deducted":     creditsDeducted,
+		"credits_remaining":    creditsRemaining,
+		"credits_insufficient": creditsInsufficient,
 	})
 }

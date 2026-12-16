@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Plus, ClipboardCheck, Trash2, X, MapPin, BarChart3, QrCode, Download, Calendar as CalIcon, MessageCircle } from 'lucide-react'
-import { apiFetch, type AttendanceEntry, type CalendarEvent, type Group } from '../lib/api'
+import { Plus, ClipboardCheck, Trash2, X, MapPin, BarChart3, QrCode, Download, Calendar as CalIcon, MessageCircle, Rss, Copy, Check, RefreshCw, ExternalLink, Coins, Clock } from 'lucide-react'
+import { apiFetch, type AttendanceEntry, type CalendarEvent, type Group, type ICalLinksResponse } from '../lib/api'
 import {
   buildWaMeShareUrl,
   buildWaMeUrl,
@@ -37,6 +37,10 @@ interface QRResult {
   overdue_orders: number
   reasons: string[]
   attendance_recorded: boolean
+  credit_cost?: number
+  credits_deducted?: number
+  credits_remaining?: number
+  credits_insufficient?: boolean
 }
 
 const WEEKDAYS = [
@@ -66,7 +70,16 @@ export function CalendarPage() {
   const [groupId, setGroupId] = useState('')
   const [repeatDays, setRepeatDays] = useState<number[]>([])
   const [repeatUntil, setRepeatUntil] = useState('')
+  const [rsvpOpenDays, setRsvpOpenDays] = useState('0')
+  const [rsvpCloseHours, setRsvpCloseHours] = useState('0')
+  const [creditCost, setCreditCost] = useState('0')
   const [eventError, setEventError] = useState('')
+  const [attFeedback, setAttFeedback] = useState('')
+
+  // iCal sync
+  const [icalLinks, setIcalLinks] = useState<ICalLinksResponse | null>(null)
+  const [showIcalPanel, setShowIcalPanel] = useState(false)
+  const [copiedFeed, setCopiedFeed] = useState('')
 
   // Attendance modal
   const [attEvent, setAttEvent] = useState<CalendarEvent | null>(null)
@@ -97,8 +110,35 @@ export function CalendarPage() {
     apiFetch<Group[]>('/api/groups').then(setGroups).catch(() => {})
     apiFetch<VenueItem[]>('/api/venues').then(setVenues).catch(() => {})
     apiFetch<AnalyticsRow[]>(`/api/attendance/analytics?month=${month}`).then(setAnalytics).catch(() => {})
+    apiFetch<ICalLinksResponse>('/api/calendar/ical-links').then(setIcalLinks).catch(() => {})
   }
   useEffect(load, [month])
+
+  function fullFeedUrl(rel: string) {
+    return `${window.location.origin}${rel}`
+  }
+
+  function googleCalendarSubscribeUrl(rel: string) {
+    const abs = fullFeedUrl(rel)
+    const webcal = abs.replace(/^https?:\/\//i, 'webcal://')
+    return `https://calendar.google.com/calendar/r?cid=${encodeURIComponent(webcal)}`
+  }
+
+  function copyFeed(key: string, rel: string) {
+    navigator.clipboard.writeText(fullFeedUrl(rel))
+    setCopiedFeed(key)
+    setTimeout(() => setCopiedFeed(''), 2000)
+  }
+
+  async function rotateIcalToken() {
+    if (!confirm('Rigenerare il link iCal? I vecchi abbonamenti calendario smetteranno di aggiornarsi.')) return
+    try {
+      const updated = await apiFetch<ICalLinksResponse>('/api/calendar/ical-token/rotate', { method: 'POST' })
+      setIcalLinks(updated)
+    } catch {
+      // ignore if non-admin
+    }
+  }
 
   async function create(e: FormEvent) {
     e.preventDefault()
@@ -115,12 +155,18 @@ export function CalendarPage() {
           group_id: groupId,
           repeat_weekdays: repeatDays,
           repeat_until: repeatUntil,
+          rsvp_open_days_before: Math.max(0, parseInt(rsvpOpenDays || '0', 10) || 0),
+          rsvp_close_hours_before: Math.max(0, parseInt(rsvpCloseHours || '0', 10) || 0),
+          credit_cost: Math.max(0, parseInt(creditCost || '0', 10) || 0),
         }),
       })
       setTitle('')
       setLocation('')
       setRepeatDays([])
       setRepeatUntil('')
+      setRsvpOpenDays('0')
+      setRsvpCloseHours('0')
+      setCreditCost('0')
       load()
     } catch (err) {
       setEventError(err instanceof Error ? err.message : 'Errore creazione evento')
@@ -164,10 +210,22 @@ export function CalendarPage() {
 
   async function saveAttendance() {
     if (!attEvent) return
-    await apiFetch(`/api/events/${attEvent.id}/attendance`, {
+    setAttFeedback('')
+    const res = await apiFetch<{
+      credits_deducted?: number
+      credits_refunded?: number
+      insufficient_credits?: string[]
+    }>(`/api/events/${attEvent.id}/attendance`, {
       method: 'PUT',
       body: JSON.stringify({ entries }),
     })
+    const parts: string[] = []
+    if (res?.credits_deducted) parts.push(`Scalati ${res.credits_deducted} crediti carnet`)
+    if (res?.credits_refunded) parts.push(`Riaccreditati ${res.credits_refunded} crediti carnet`)
+    if (res?.insufficient_credits && res.insufficient_credits.length > 0) {
+      parts.push(`Crediti insufficienti per: ${res.insufficient_credits.join(', ')}`)
+    }
+    if (parts.length > 0) setAttFeedback(parts.join(' · '))
     setAttEvent(null)
     load()
   }
@@ -272,6 +330,42 @@ export function CalendarPage() {
               </select>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <label className="text-xs text-slate-600 flex flex-col gap-1">
+                <span className="font-medium">Apertura RSVP (giorni prima, 0 = sempre)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={90}
+                  value={rsvpOpenDays}
+                  onChange={(e) => setRsvpOpenDays(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                />
+              </label>
+              <label className="text-xs text-slate-600 flex flex-col gap-1">
+                <span className="font-medium">Chiusura RSVP (ore prima, 0 = inizio)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={168}
+                  value={rsvpCloseHours}
+                  onChange={(e) => setRsvpCloseHours(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                />
+              </label>
+              <label className="text-xs text-slate-600 flex flex-col gap-1">
+                <span className="font-medium">Costo carnet (crediti a presenza)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={creditCost}
+                  onChange={(e) => setCreditCost(e.target.value)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-900"
+                />
+              </label>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-slate-500 font-medium">Ricorrenza:</span>
@@ -310,7 +404,7 @@ export function CalendarPage() {
             {eventError && <div className="text-xs text-red-700 bg-red-50 px-3 py-2 rounded-lg">{eventError}</div>}
           </form>
 
-          {/* View mode bar */}
+          {/* View mode & iCal sync bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex gap-1 bg-white border border-slate-200 rounded-lg p-1 text-xs">
               {(['agenda', 'month', 'week', 'day'] as const).map((m) => (
@@ -325,15 +419,112 @@ export function CalendarPage() {
                 </button>
               ))}
             </div>
-            {viewMode !== 'agenda' && (
-              <input
-                type="date"
-                value={refDate}
-                onChange={(e) => setRefDate(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-              />
-            )}
+            <div className="flex items-center gap-2">
+              {viewMode !== 'agenda' && (
+                <input
+                  type="date"
+                  value={refDate}
+                  onChange={(e) => setRefDate(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                />
+              )}
+              {icalLinks && (
+                <button
+                  type="button"
+                  onClick={() => setShowIcalPanel(!showIcalPanel)}
+                  className="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 px-3 py-1.5 rounded-lg text-xs font-medium"
+                >
+                  <Rss className="w-3.5 h-3.5 text-emerald-600" /> Sincronizza iCal / Google
+                </button>
+              )}
+            </div>
           </div>
+
+          {attFeedback && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-2.5 rounded-xl text-xs flex items-center justify-between gap-2">
+              <span>{attFeedback}</span>
+              <button type="button" onClick={() => setAttFeedback('')} className="text-amber-700 hover:text-amber-900">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {showIcalPanel && icalLinks && (
+            <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">Feed iCal & Google Calendar</h3>
+                  <p className="text-xs text-slate-500">
+                    Iscriviti dal calendario dello smartphone (Apple, Google, Outlook) per ricevere gli aggiornamenti in automatico.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={rotateIcalToken}
+                  className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 border border-slate-200 px-2.5 py-1 rounded-lg"
+                >
+                  <RefreshCw className="w-3 h-3" /> Rigenera link
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-800">Calendario completo società</div>
+                  <div className="font-mono text-[11px] text-slate-500 truncate">{fullFeedUrl(icalLinks.org_feed)}</div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => copyFeed('org', icalLinks.org_feed)}
+                    className="inline-flex items-center gap-1 bg-white border border-slate-300 px-2.5 py-1 rounded-md font-medium text-slate-700"
+                  >
+                    {copiedFeed === 'org' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedFeed === 'org' ? 'Copiato' : 'Copia URL'}
+                  </button>
+                  <a
+                    href={googleCalendarSubscribeUrl(icalLinks.org_feed)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-md font-medium"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Google Calendar
+                  </a>
+                  <a
+                    href={icalLinks.org_feed}
+                    className="inline-flex items-center gap-1 bg-slate-900 text-white px-2.5 py-1 rounded-md font-medium"
+                  >
+                    <Download className="w-3.5 h-3.5" /> .ics
+                  </a>
+                </div>
+              </div>
+              {icalLinks.group_feeds.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {icalLinks.group_feeds.map((gf) => (
+                    <div key={gf.group_id} className="flex items-center justify-between gap-2 border border-slate-200 rounded-lg px-3 py-2 text-xs">
+                      <span className="font-medium text-slate-800 truncate">{gf.group_name}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => copyFeed(gf.group_id, gf.feed_url)}
+                          className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded"
+                        >
+                          {copiedFeed === gf.group_id ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                          Copia
+                        </button>
+                        <a
+                          href={googleCalendarSubscribeUrl(gf.feed_url)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2 py-1 rounded"
+                        >
+                          Google
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="space-y-3">
             {filteredEvents.length === 0 ? (
@@ -347,7 +538,25 @@ export function CalendarPage() {
                   className="bg-white p-4 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-4"
                 >
                   <div>
-                    <div className="font-semibold text-slate-900">{ev.title}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-900">{ev.title}</span>
+                      {(ev.rsvp_open_days_before ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700">
+                          <Clock className="w-3 h-3" /> RSVP -{ev.rsvp_open_days_before}g
+                          {(ev.rsvp_close_hours_before ?? 0) > 0 ? ` / -${ev.rsvp_close_hours_before}h` : ''}
+                        </span>
+                      )}
+                      {(ev.rsvp_open_days_before ?? 0) === 0 && (ev.rsvp_close_hours_before ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700">
+                          <Clock className="w-3 h-3" /> Chiude -{ev.rsvp_close_hours_before}h
+                        </span>
+                      )}
+                      {(ev.credit_cost ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800">
+                          <Coins className="w-3 h-3" /> {ev.credit_cost} {ev.credit_cost === 1 ? 'credito' : 'crediti'}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-slate-500">
                       {ev.starts_at.replace('T', ' ').slice(0, 16)}
                       {ev.ends_at && ` – ${ev.ends_at.slice(11, 16)}`}
@@ -551,6 +760,11 @@ export function CalendarPage() {
               {qrResult.attendance_recorded && (
                 <div className="text-xs font-medium pt-1">Presenza registrata sull'evento selezionato.</div>
               )}
+              {(qrResult.credits_deducted ?? 0) > 0 && (
+                <div className="text-xs font-medium">
+                  Carnet scalato automaticamente: -{qrResult.credits_deducted} crediti (residui: {qrResult.credits_remaining ?? 0}).
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -585,6 +799,11 @@ export function CalendarPage() {
                 </button>
               </div>
             </div>
+            {(attEvent.credit_cost ?? 0) > 0 && (
+              <div className="text-xs bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 rounded-lg">
+                Costo evento: <strong>{attEvent.credit_cost} {attEvent.credit_cost === 1 ? 'credito' : 'crediti'}</strong>. Segnare Presente (P) scala automaticamente il carnet; passare ad Assente/Giustificato riaccredita.
+              </div>
+            )}
             {entries.length === 0 ? (
               <p className="text-sm text-slate-500">Nessun atleta in questo gruppo.</p>
             ) : (
@@ -605,7 +824,17 @@ export function CalendarPage() {
                     : null
                   return (
                     <div key={entry.athlete_id} className="py-2.5 flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-slate-800 truncate">{entry.athlete_name}</span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-800 truncate">{entry.athlete_name}</div>
+                        {(attEvent.credit_cost ?? 0) > 0 && (
+                          <div className="text-[11px] text-slate-500">
+                            Carnet: <strong>{entry.credits_remaining ?? 0}</strong> cr.
+                            {(entry.credits_charged ?? 0) > 0 && (
+                              <span className="ml-1.5 text-emerald-700">(scalati {entry.credits_charged})</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                       <div className="flex items-center gap-1 shrink-0">
                         {waConv && (
                           <a

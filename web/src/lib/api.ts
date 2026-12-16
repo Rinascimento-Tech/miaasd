@@ -186,12 +186,27 @@ export interface CalendarEvent {
   season_id: string
   group_id: string
   group_name: string
+  venue_id?: string
+  venue_name?: string
   title: string
   location: string
   starts_at: string
   ends_at: string
   notes: string
+  rsvp_open_days_before?: number
+  rsvp_close_hours_before?: number
+  credit_cost?: number
   present_count: number
+}
+
+export interface ICalLinksResponse {
+  ical_token: string
+  org_feed: string
+  group_feeds: {
+    group_id: string
+    group_name: string
+    feed_url: string
+  }[]
 }
 
 export interface AttendanceEntry {
@@ -199,6 +214,8 @@ export interface AttendanceEntry {
   athlete_name: string
   athlete_phone?: string
   status: '' | 'present' | 'absent' | 'excused'
+  credits_remaining?: number
+  credits_charged?: number
 }
 
 export interface ConsentItem {

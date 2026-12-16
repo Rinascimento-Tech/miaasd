@@ -456,6 +456,8 @@ export function GovernancePage() {
 export function MemberPortalPage({ token }: { token: string }) {
   const [data, setData] = useState<any>(null)
   const [error, setError] = useState('')
+  const [rsvpError, setRsvpError] = useState('')
+  const [copiedIcal, setCopiedIcal] = useState(false)
   const [payingOrderId, setPayingOrderId] = useState('')
   const [payError, setPayError] = useState('')
 
@@ -469,11 +471,16 @@ export function MemberPortalPage({ token }: { token: string }) {
   useEffect(load, [token])
 
   async function rsvp(eventId: string, status: string) {
-    await apiFetch(`/api/public/portal/${token}/rsvp`, {
-      method: 'POST',
-      body: JSON.stringify({ event_id: eventId, status }),
-    })
-    load()
+    setRsvpError('')
+    try {
+      await apiFetch(`/api/public/portal/${token}/rsvp`, {
+        method: 'POST',
+        body: JSON.stringify({ event_id: eventId, status }),
+      })
+      load()
+    } catch (e: any) {
+      setRsvpError(e.message || 'Impossibile salvare la conferma RSVP')
+    }
   }
 
   async function payOrderWithStripe(orderId: string) {
@@ -509,32 +516,108 @@ export function MemberPortalPage({ token }: { token: string }) {
           </div>
         </div>
 
+        {((data.credits_balance ?? 0) > 0 || (Array.isArray(data.packages) && data.packages.length > 0)) && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold text-slate-900 text-sm">Carnet & Crediti</h2>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800">
+                {data.credits_balance ?? 0} crediti disponibili
+              </span>
+            </div>
+            {Array.isArray(data.packages) && data.packages.length > 0 && (
+              <div className="divide-y divide-slate-100 text-xs">
+                {data.packages.map((pk: any) => (
+                  <div key={pk.id} className="py-1.5 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-medium text-slate-800">{pk.package_name}</div>
+                      {pk.expires_at && <div className="text-[11px] text-slate-500">Scade il {formatDateIT(pk.expires_at)}</div>}
+                    </div>
+                    <span className={`font-semibold ${pk.status === 'active' ? 'text-emerald-700' : 'text-slate-400'}`}>
+                      {pk.package_kind === 'entries' ? `${pk.remaining_entries} ingressi` : pk.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
-          <h2 className="font-semibold text-slate-900 text-sm">Prossimi allenamenti & RSVP</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold text-slate-900 text-sm">Prossimi allenamenti & RSVP</h2>
+            {data.ical_url && (
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(`${window.location.origin}${data.ical_url}`)
+                    setCopiedIcal(true)
+                    setTimeout(() => setCopiedIcal(false), 2000)
+                  }}
+                  className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+                >
+                  {copiedIcal ? 'Link iCal copiato!' : 'Copia iCal'}
+                </button>
+                <a
+                  href={`https://calendar.google.com/calendar/r?cid=${encodeURIComponent(
+                    `${window.location.origin}${data.ical_url}`.replace(/^https?:\/\//i, 'webcal://')
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-medium"
+                >
+                  Google Calendar
+                </a>
+                <a href={data.ical_url} className="px-2 py-1 rounded bg-slate-900 text-white font-medium">
+                  .ics
+                </a>
+              </div>
+            )}
+          </div>
+          {rsvpError && (
+            <div className="text-xs bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2">{rsvpError}</div>
+          )}
           {data.events.length === 0 ? (
             <p className="text-xs text-slate-500">Nessun evento in programma.</p>
           ) : (
-            data.events.map((ev: any) => (
-              <div key={ev.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 text-xs">
-                <div>
-                  <div className="font-medium text-slate-900">{ev.title}</div>
-                  <div className="text-slate-500">{ev.starts_at.replace('T', ' ').slice(0, 16)}</div>
+            data.events.map((ev: any) => {
+              const allowed = ev.rsvp_allowed !== false
+              return (
+                <div key={ev.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 text-xs">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-slate-900">{ev.title}</span>
+                      {(ev.credit_cost ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[10px] font-semibold">
+                          {ev.credit_cost} cr.
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-slate-500">
+                      {ev.starts_at.replace('T', ' ').slice(0, 16)}
+                      {ev.location && ` · ${ev.location}`}
+                    </div>
+                    {!allowed && ev.rsvp_status_message && (
+                      <div className="text-[11px] text-amber-700 mt-0.5">{ev.rsvp_status_message}</div>
+                    )}
+                  </div>
+                  <div className="flex gap-1 shrink-0">
+                    {(['present', 'absent'] as const).map((st) => (
+                      <button
+                        key={st}
+                        disabled={!allowed}
+                        onClick={() => rsvp(ev.id, st)}
+                        className={`px-2 py-1 rounded font-medium disabled:opacity-40 disabled:cursor-not-allowed ${
+                          ev.rsvp === st ? (st === 'present' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white') : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {st === 'present' ? 'Ci sono' : 'Assente'}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex gap-1">
-                  {(['present', 'absent'] as const).map((st) => (
-                    <button
-                      key={st}
-                      onClick={() => rsvp(ev.id, st)}
-                      className={`px-2 py-1 rounded font-medium ${
-                        ev.rsvp === st ? (st === 'present' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white') : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {st === 'present' ? 'Ci sono' : 'Assente'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))
+              )
+            })
           )}
         </div>
 

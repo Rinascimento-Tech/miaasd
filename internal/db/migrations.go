@@ -513,6 +513,17 @@ CREATE TABLE IF NOT EXISTS stripe_webhook_events (
 	PRIMARY KEY (org_id, event_id)
 );
 
+CREATE TABLE IF NOT EXISTS package_credit_ledger (
+	id TEXT PRIMARY KEY,
+	org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+	athlete_package_id TEXT NOT NULL REFERENCES athlete_packages(id) ON DELETE CASCADE,
+	athlete_id TEXT NOT NULL REFERENCES athletes(id) ON DELETE CASCADE,
+	event_id TEXT NOT NULL DEFAULT '',
+	delta INTEGER NOT NULL,
+	reason TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_seasons_org ON seasons(org_id);
 CREATE INDEX IF NOT EXISTS idx_groups_org_season ON groups(org_id, season_id);
 CREATE INDEX IF NOT EXISTS idx_athletes_org ON athletes(org_id);
@@ -531,6 +542,8 @@ CREATE INDEX IF NOT EXISTS idx_notif_logs_dedup ON notification_logs(org_id, ded
 CREATE INDEX IF NOT EXISTS idx_cards_org_season ON membership_cards(org_id, season_id, athlete_id);
 CREATE INDEX IF NOT EXISTS idx_payment_links_org_order ON payment_links(org_id, order_id);
 CREATE INDEX IF NOT EXISTS idx_stripe_events_org_order ON stripe_webhook_events(org_id, order_id);
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_event_athlete ON package_credit_ledger(org_id, event_id, athlete_id);
+CREATE INDEX IF NOT EXISTS idx_credit_ledger_pkg ON package_credit_ledger(athlete_package_id, created_at);
 `
 
 type columnMigration struct {
@@ -614,6 +627,12 @@ var columnMigrations = []columnMigration{
 	{"notification_settings", "whatsapp_convocation_body", "TEXT NOT NULL DEFAULT ''"},
 	{"notification_settings", "whatsapp_enrollment_body", "TEXT NOT NULL DEFAULT ''"},
 	{"notification_logs", "channel", "TEXT NOT NULL DEFAULT 'email'"},
+
+	// MIAASD-32: iCal feed token, RSVP open-window rules, and per-event carnet credit cost
+	{"organizations", "ical_token", "TEXT NOT NULL DEFAULT ''"},
+	{"events", "rsvp_open_days_before", "INTEGER NOT NULL DEFAULT 0"},
+	{"events", "rsvp_close_hours_before", "INTEGER NOT NULL DEFAULT 0"},
+	{"events", "credit_cost", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func migrate(conn *sql.DB) error {

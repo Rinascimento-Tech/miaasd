@@ -179,19 +179,34 @@ func (s *Server) handlePublicPortalOverview(w http.ResponseWriter, r *http.Reque
 		gRows.Close()
 	}
 
-	// Upcoming events with RSVP
+	// Upcoming events with RSVP & window rules
 	type portalEvent struct {
-		ID       string `json:"id"`
-		Title    string `json:"title"`
-		Location string `json:"location"`
-		StartsAt string `json:"starts_at"`
-		RSVP     string `json:"rsvp"`
+		ID                   string `json:"id"`
+		Title                string `json:"title"`
+		Location             string `json:"location"`
+		StartsAt             string `json:"starts_at"`
+		EndsAt               string `json:"ends_at"`
+		RSVP                 string `json:"rsvp"`
+		RSVPOpenDaysBefore   int    `json:"rsvp_open_days_before"`
+		RSVPCloseHoursBefore int    `json:"rsvp_close_hours_before"`
+		RSVPAllowed          bool   `json:"rsvp_allowed"`
+		RSVPOpensAt          string `json:"rsvp_opens_at,omitempty"`
+		RSVPClosesAt         string `json:"rsvp_closes_at,omitempty"`
+		RSVPStatusMessage    string `json:"rsvp_status_message,omitempty"`
+		CreditCost           int    `json:"credit_cost"`
 	}
+	nowT := s.now()
 	events := []portalEvent{}
-	nowPrefix := time.Now().UTC().Format("2006-01-02")
+	nowPrefix := nowT.UTC().Format("2006-01-02")
 	eRows, err := s.DB.Query(`
-		SELECT e.id, COALESCE(e.group_id, ''), e.title, e.location, e.starts_at, COALESCE(att.status, '')
+		SELECT e.id, COALESCE(e.group_id, ''), e.title,
+		       CASE WHEN v.name IS NOT NULL AND v.name != ''
+		            THEN v.name || CASE WHEN v.space_name != '' THEN ' — ' || v.space_name ELSE '' END
+		            ELSE e.location END,
+		       e.starts_at, e.ends_at, COALESCE(att.status, ''),
+		       e.rsvp_open_days_before, e.rsvp_close_hours_before, e.credit_cost
 		FROM events e
+		LEFT JOIN venues v ON v.id = e.venue_id
 		LEFT JOIN attendances att ON att.event_id = e.id AND att.athlete_id = ?
 		WHERE e.org_id = ? AND e.starts_at >= ?
 		ORDER BY e.starts_at ASC LIMIT 20
@@ -200,13 +215,47 @@ func (s *Server) handlePublicPortalOverview(w http.ResponseWriter, r *http.Reque
 		for eRows.Next() {
 			var ev portalEvent
 			var gid string
-			if err := eRows.Scan(&ev.ID, &gid, &ev.Title, &ev.Location, &ev.StartsAt, &ev.RSVP); err == nil {
+			if err := eRows.Scan(&ev.ID, &gid, &ev.Title, &ev.Location, &ev.StartsAt, &ev.EndsAt, &ev.RSVP, &ev.RSVPOpenDaysBefore, &ev.RSVPCloseHoursBefore, &ev.CreditCost); err == nil {
 				if gid == "" || groupSet[gid] {
+					eval := evaluateRSVPWindow(ev.StartsAt, ev.RSVPOpenDaysBefore, ev.RSVPCloseHoursBefore, nowT)
+					ev.RSVPAllowed = eval.Allowed
+					ev.RSVPOpensAt = eval.OpensAt
+					ev.RSVPClosesAt = eval.ClosesAt
+					ev.RSVPStatusMessage = eval.Message
 					events = append(events, ev)
 				}
 			}
 		}
 		eRows.Close()
+	}
+
+	// Active carnet/credit packages for this athlete
+	type portalPackage struct {
+		ID               string `json:"id"`
+		PackageName      string `json:"package_name"`
+		PackageKind      string `json:"package_kind"`
+		RemainingEntries int    `json:"remaining_entries"`
+		ExpiresAt        string `json:"expires_at"`
+		Status           string `json:"status"`
+	}
+	todayStr := nowT.In(romeLocation()).Format("2006-01-02")
+	creditsBalance := athleteAvailableCreditsQ(s.DB, orgID, athleteID, todayStr)
+	portalPackages := []portalPackage{}
+	pRows, err := s.DB.Query(`
+		SELECT ap.id, pk.name, pk.kind, ap.remaining_entries, ap.expires_at, ap.status
+		FROM athlete_packages ap
+		JOIN packages pk ON pk.id = ap.package_id
+		WHERE ap.org_id = ? AND ap.athlete_id = ?
+		ORDER BY ap.status ASC, ap.created_at DESC
+	`, orgID, athleteID)
+	if err == nil {
+		for pRows.Next() {
+			var pp portalPackage
+			if err := pRows.Scan(&pp.ID, &pp.PackageName, &pp.PackageKind, &pp.RemainingEntries, &pp.ExpiresAt, &pp.Status); err == nil {
+				portalPackages = append(portalPackages, pp)
+			}
+		}
+		pRows.Close()
 	}
 
 	// Orders summary
@@ -271,16 +320,20 @@ func (s *Server) handlePublicPortalOverview(w http.ResponseWriter, r *http.Reque
 
 	sec, _ := s.orgQRSecret(orgID)
 	qrToken := signQRPayload(sec, orgID, athleteID)
+	portalToken := r.PathValue("token")
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"club_name":          club.Name,
 		"brand_color":        club.BrandColor,
 		"athlete_name":       strings.TrimSpace(first + " " + last),
 		"tax_code":           cf,
-		"medical_status":     computeMedicalStatus(medExp, time.Now().UTC()),
+		"medical_status":     computeMedicalStatus(medExp, nowT.UTC()),
 		"medical_expires_at": medExp,
 		"medical_type":       medType,
 		"qr_token":           qrToken,
+		"ical_url":           "/api/public/ical/portal/" + portalToken + ".ics",
+		"credits_balance":    creditsBalance,
+		"packages":           portalPackages,
 		"stripe_enabled":     stripeEnabled,
 		"fee_mode":           stripeCfg.FeeMode,
 		"fee_percent_bps":    stripeCfg.FeePercentBps,
@@ -309,22 +362,66 @@ func (s *Server) handlePublicPortalRSVP(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "Stato RSVP non valido")
 		return
 	}
-	var exists int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE id = ? AND org_id = ?`, req.EventID, orgID).Scan(&exists)
-	if exists == 0 {
+	var evGroupID, startsAt string
+	var openDays, closeHours, creditCost int
+	if err := s.DB.QueryRow(`
+		SELECT COALESCE(group_id, ''), starts_at, rsvp_open_days_before, rsvp_close_hours_before, credit_cost
+		FROM events WHERE id = ? AND org_id = ?
+	`, req.EventID, orgID).Scan(&evGroupID, &startsAt, &openDays, &closeHours, &creditCost); err != nil {
 		writeError(w, http.StatusNotFound, "Evento non trovato")
 		return
 	}
-	_, err = s.DB.Exec(`
+	if evGroupID != "" {
+		var inGroup int
+		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM group_members WHERE group_id = ? AND athlete_id = ?`, evGroupID, athleteID).Scan(&inGroup)
+		if inGroup == 0 {
+			writeError(w, http.StatusForbidden, "Non sei iscritto al gruppo di questo evento")
+			return
+		}
+	}
+	nowT := s.now()
+	eval := evaluateRSVPWindow(startsAt, openDays, closeHours, nowT)
+	if !eval.Allowed {
+		writeError(w, http.StatusForbidden, eval.Message)
+		return
+	}
+
+	tx, err := s.DB.Begin()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore transazione RSVP")
+		return
+	}
+	defer tx.Rollback()
+
+	creditRes, err := syncEventAttendanceCreditsTx(tx, orgID, req.EventID, athleteID, req.Status, nowT)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore aggiornamento crediti carnet")
+		return
+	}
+	if req.Status == "present" && creditRes.Insufficient {
+		writeError(w, http.StatusConflict, fmt.Sprintf("Crediti carnet insufficienti: richiesti %d, disponibili %d", creditRes.CreditCost, creditRes.Remaining))
+		return
+	}
+
+	_, err = tx.Exec(`
 		INSERT INTO attendances (event_id, athlete_id, status, updated_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(event_id, athlete_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at
-	`, req.EventID, athleteID, req.Status, nowISO())
+	`, req.EventID, athleteID, req.Status, nowT.UTC().Format(time.RFC3339))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Errore salvataggio RSVP")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": req.Status})
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Errore conferma RSVP")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":            req.Status,
+		"credit_cost":       creditRes.CreditCost,
+		"credits_delta":     creditRes.Delta,
+		"credits_remaining": creditRes.Remaining,
+	})
 }
 
 // --- #16: Governance Registers (Libro Soci, Registro Volontari, Assemblee/Verbali) ---

@@ -548,6 +548,10 @@ func (s *Server) handleConsumePackageEntry(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "Nessun ingresso residuo")
 		return
 	}
+	_, _ = s.DB.Exec(`
+		INSERT INTO package_credit_ledger (id, org_id, athlete_package_id, athlete_id, event_id, delta, reason, created_at)
+		VALUES (?, ?, ?, ?, '', -1, 'manual_consume', ?)
+	`, newID(), p.OrgID, id, athleteID, nowISO())
 	var newRem int
 	var status string
 	_ = s.DB.QueryRow(`SELECT remaining_entries, status FROM athlete_packages WHERE id = ? AND org_id = ?`, id, p.OrgID).Scan(&newRem, &status)

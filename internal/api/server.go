@@ -28,7 +28,15 @@ type Server struct {
 	AllowLocalRelay bool
 	StripeAPIBase   string
 	WhatsAppAPIBase string
+	Now             func() time.Time
 	storeMu         sync.Mutex
+}
+
+func (s *Server) now() time.Time {
+	if s != nil && s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
 func NewServer(db *sql.DB, dbPath string, stores ...storage.Store) *Server {
@@ -57,6 +65,8 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.HandleFunc("POST /api/public/portal/{token}/checkout", s.handlePublicPortalCheckout)
 	mux.HandleFunc("GET /api/public/pay/{token}", s.handlePublicGetPaymentLink)
 	mux.HandleFunc("POST /api/public/pay/{token}/checkout", s.handlePublicPaymentLinkCheckout)
+	mux.HandleFunc("GET /api/public/ical/org/{token}", s.handlePublicOrgICal)
+	mux.HandleFunc("GET /api/public/ical/portal/{token}", s.handlePublicPortalICal)
 	mux.HandleFunc("POST /api/webhooks/stripe/{org_id}", s.handleClubStripeWebhook)
 
 	// Protected routes
@@ -128,6 +138,7 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("GET /api/athlete-packages", s.requireRole(s.handleListAthletePackages, "admin", "secretary"))
 	mux.Handle("POST /api/athlete-packages", s.requireRole(s.handleAssignAthletePackage, "admin", "secretary"))
 	mux.Handle("POST /api/athlete-packages/{id}/consume", s.requireRole(s.handleConsumePackageEntry, "admin", "secretary", "coach"))
+	mux.Handle("GET /api/athlete-packages/{id}/ledger", s.requireRole(s.handleListPackageCreditLedger, "admin", "secretary", "coach"))
 
 	mux.Handle("GET /api/discounts", s.requireRole(s.handleListDiscounts, "admin", "secretary"))
 	mux.Handle("POST /api/discounts", s.requireRole(s.handleCreateDiscount, "admin", "secretary"))
@@ -146,9 +157,12 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	// Calendar, Venues, Attendance Analytics & QR Check-in (#13, #14)
 	mux.Handle("GET /api/events", s.requireAuth(s.handleListEvents))
 	mux.Handle("POST /api/events", s.requireAuth(s.handleCreateEvent))
+	mux.Handle("PUT /api/events/{id}", s.requireAuth(s.handleUpdateEvent))
 	mux.Handle("DELETE /api/events/{id}", s.requireAuth(s.handleDeleteEvent))
 	mux.Handle("GET /api/events/{id}/attendance", s.requireAuth(s.handleGetAttendance))
 	mux.Handle("PUT /api/events/{id}/attendance", s.requireAuth(s.handleSaveAttendance))
+	mux.Handle("GET /api/calendar/ical-links", s.requireAuth(s.handleGetICalLinks))
+	mux.Handle("POST /api/calendar/ical-token/rotate", s.requireRole(s.handleRotateICalToken, "admin"))
 	mux.Handle("GET /api/venues", s.requireAuth(s.handleListVenues))
 	mux.Handle("POST /api/venues", s.requireRole(s.handleCreateVenue, "admin", "secretary"))
 	mux.Handle("DELETE /api/venues/{id}", s.requireRole(s.handleDeleteVenue, "admin", "secretary"))
