@@ -85,6 +85,7 @@ function AuthenticatedApp() {
   const [billingBusy, setBillingBusy] = useState(false)
   const [globalAlert, setGlobalAlert] = useState('')
   const [tab, setTab] = useState('dashboard')
+  const [athleteGroupFilter, setAthleteGroupFilter] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [cmdOpen, setCmdOpen] = useState(false)
@@ -446,11 +447,22 @@ function AuthenticatedApp() {
         <main className="flex-1 p-5 lg:p-7 max-w-[1360px] w-full mx-auto">
           {safeTab === 'dashboard' && (
             <DashboardPage
+              seasonName={me.active_season?.name || ''}
               onNavigate={(t) => allowedNav.some((i) => i.id === t) && setTab(t)}
             />
           )}
-          {safeTab === 'athletes' && <AthletesPage />}
-          {safeTab === 'groups' && <GroupsPage />}
+          {safeTab === 'athletes' && (
+            <AthletesPage seasonName={me.active_season?.name || ''} initialGroupFilter={athleteGroupFilter} />
+          )}
+          {safeTab === 'groups' && (
+            <GroupsPage
+              seasonName={me.active_season?.name || ''}
+              onOpenAthletes={(groupId) => {
+                setAthleteGroupFilter(groupId)
+                setTab('athletes')
+              }}
+            />
+          )}
           {safeTab === 'enroll' && <EnrollFormsPage />}
           {safeTab === 'finance' && <FinancePage />}
           {safeTab === 'documents' && <DocumentsPage onSeasonRenewed={bootstrap} />}

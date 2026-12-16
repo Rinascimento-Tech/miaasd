@@ -9,6 +9,7 @@ import {
   type Group,
 } from '../lib/api'
 import { ImportWizardModal } from '../components/ImportWizardModal'
+import { AthleteProfileDrawer } from '../components/AthleteProfileDrawer'
 
 const badgeMap = {
   valid: 'bg-emerald-100 text-emerald-700',
@@ -34,12 +35,25 @@ function athleteInitials(a: Athlete): string {
   return (f + l).toUpperCase() || '?'
 }
 
-export function AthletesPage({ seasonName }: { seasonName?: string }) {
+export function AthletesPage({
+  seasonName,
+  initialGroupFilter,
+}: {
+  seasonName?: string
+  initialGroupFilter?: string
+}) {
   const [athletes, setAthletes] = useState<Athlete[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [query, setQuery] = useState('')
-  const [groupFilter, setGroupFilter] = useState('')
+  const [groupFilter, setGroupFilter] = useState(initialGroupFilter || '')
   const [medFilter, setMedFilter] = useState('')
+  const [selectedAthleteId, setSelectedAthleteId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (initialGroupFilter !== undefined) {
+      setGroupFilter(initialGroupFilter)
+    }
+  }, [initialGroupFilter])
   const [showNew, setShowNew] = useState(false)
   const [medTarget, setMedTarget] = useState<Athlete | null>(null)
   const [medDate, setMedDate] = useState('')
@@ -286,19 +300,23 @@ export function AthletesPage({ seasonName }: { seasonName?: string }) {
                 filteredAthletes.map((a) => (
                   <tr key={a.id} className="hover:bg-slate-50/80 transition">
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAthleteId(a.id)}
+                        className="flex items-center gap-3 text-left group"
+                      >
                         <span className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 text-xs font-bold flex items-center justify-center shrink-0">
                           {athleteInitials(a)}
                         </span>
                         <div className="min-w-0">
-                          <div className="font-semibold text-emerald-800 truncate">
+                          <div className="font-semibold text-emerald-800 group-hover:underline truncate">
                             {a.last_name} {a.first_name}
                           </div>
                           <div className="text-[11px] text-slate-400 font-mono">
                             {a.tax_code || 'CF non inserito'}
                           </div>
                         </div>
-                      </div>
+                      </button>
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <div className="text-slate-700 text-xs font-medium">
@@ -390,6 +408,21 @@ export function AthletesPage({ seasonName }: { seasonName?: string }) {
           )}
         </div>
       </div>
+
+      {/* Unified Athlete Profile Drawer */}
+      {selectedAthleteId && (() => {
+        const selected = athletes.find((x) => x.id === selectedAthleteId)
+        if (!selected) return null
+        return (
+          <AthleteProfileDrawer
+            athlete={selected}
+            groups={groups}
+            seasonName={seasonName}
+            onClose={() => setSelectedAthleteId(null)}
+            onUpdated={load}
+          />
+        )
+      })()}
 
       {/* New Athlete Modal */}
       {showNew && (

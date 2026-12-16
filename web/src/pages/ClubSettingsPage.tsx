@@ -32,7 +32,10 @@ interface NotifySettings {
   fee_body: string
 }
 
+type ClubTab = 'fiscal' | 'brand' | 'seasons' | 'notifications' | 'bridge'
+
 export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => void }) {
+  const [clubTab, setClubTab] = useState<ClubTab>('fiscal')
   const [club, setClub] = useState<Club | null>(null)
   const [seasons, setSeasons] = useState<Season[]>([])
   const [newSeason, setNewSeason] = useState('')
@@ -176,26 +179,34 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
 
   if (!club) return <div className="text-sm text-slate-500">Caricamento dati società...</div>
 
+  const clubTabs: { id: ClubTab; label: string }[] = [
+    { id: 'fiscal', label: 'Generale & Dati fiscali' },
+    { id: 'brand', label: 'Logo & Firma presidente' },
+    { id: 'seasons', label: 'Stagioni sportive' },
+    { id: 'notifications', label: 'Email & Promemoria' },
+    { id: 'bridge', label: 'Bridge HTTPS & Backup' },
+  ]
+
   return (
-    <div className="space-y-8 max-w-4xl">
+    <div className="space-y-6 max-w-5xl">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900">Società & Backup</h2>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Club</h1>
           <p className="text-sm text-slate-500">
-            Profilo fiscale ASD/SSD, logo, firma presidente, stagioni e backup completo
+            Da questa sezione gestisci profilo fiscale ASD/SSD, logo, firma presidente, stagioni e backup.
           </p>
         </div>
         <div className="flex items-center gap-2">
           <a
             href="/api/club/backup"
-            className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
+            className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-3.5 py-2 rounded-lg text-xs font-medium"
           >
-            <Download className="w-4 h-4" />
-            Scarica backup completo (.zip)
+            <Download className="w-3.5 h-3.5" />
+            Backup completo (.zip)
           </a>
           <a
             href="/api/club/backup?format=db"
-            className="inline-flex items-center gap-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-xs font-medium"
+            className="inline-flex items-center gap-1.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3 py-2 rounded-lg text-xs font-medium"
             title="Solo database SQLite senza allegati"
           >
             Solo .db
@@ -203,8 +214,30 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
         </div>
       </div>
 
+      {/* Horizontal Underline Tabs (Golee-style) */}
+      <div className="border-b border-slate-200 flex items-center gap-1 overflow-x-auto">
+        {clubTabs.map((t) => {
+          const active = clubTab === t.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setClubTab(t.id)}
+              className={`px-3.5 py-2.5 text-sm font-medium whitespace-nowrap border-b-2 transition -mb-px ${
+                active
+                  ? 'border-emerald-600 text-emerald-700 font-semibold'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'
+              }`}
+            >
+              {t.label}
+            </button>
+          )
+        })}
+      </div>
+
       {/* Identity & Branding */}
-      <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+      {clubTab === 'brand' && (
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4 shadow-2xs">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="font-semibold text-slate-900">Logo, firma presidente e colore</h3>
@@ -300,9 +333,11 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
           </div>
         </div>
       </div>
+      )}
 
       {/* Main Fiscal Profile Form */}
-      <form onSubmit={saveClub} className="bg-white rounded-xl border border-slate-200 p-6 space-y-6">
+      {clubTab === 'fiscal' && (
+      <form onSubmit={saveClub} className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-6 shadow-2xs">
         <div className="space-y-4">
           <h3 className="font-semibold text-slate-900">Dati anagrafici e fiscali</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -594,8 +629,10 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
           )}
         </div>
       </form>
+      )}
 
-      <div className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+      {clubTab === 'seasons' && (
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4 shadow-2xs">
         <h3 className="font-semibold text-slate-900">Stagioni sportive</h3>
         <form onSubmit={addSeason} className="flex gap-2 max-w-md">
           <input
@@ -624,10 +661,11 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
           ))}
         </div>
       </div>
+      )}
 
       {/* Automated Email Notifications (#8) */}
-      {notif && (
-        <form onSubmit={saveNotif} className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+      {clubTab === 'notifications' && notif && (
+        <form onSubmit={saveNotif} className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4 shadow-2xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
@@ -755,8 +793,8 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
       )}
 
       {/* Built-in HTTPS Reverse Tunnel Bridge (#2) */}
-      {bridge && (
-        <form onSubmit={saveBridge} className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
+      {clubTab === 'bridge' && bridge && (
+        <form onSubmit={saveBridge} className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4 shadow-2xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
