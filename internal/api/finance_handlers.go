@@ -24,6 +24,7 @@ type Order struct {
 	SeasonID     string        `json:"season_id"`
 	AthleteID    string        `json:"athlete_id"`
 	AthleteName  string        `json:"athlete_name"`
+	AthletePhone string        `json:"athlete_phone"`
 	Title        string        `json:"title"`
 	AmountCents  int64         `json:"amount_cents"`
 	PaidCents    int64         `json:"paid_cents"`
@@ -43,6 +44,7 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := s.DB.Query(`
 		SELECT o.id, o.season_id, o.athlete_id, a.first_name || ' ' || a.last_name,
+		       CASE WHEN a.guardian_phone != '' THEN a.guardian_phone ELSE a.phone END,
 		       o.title, o.amount_cents, o.due_date, o.notes
 		FROM orders o
 		JOIN athletes a ON a.id = o.athlete_id
@@ -57,7 +59,7 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 	out := []Order{}
 	for rows.Next() {
 		var o Order
-		if err := rows.Scan(&o.ID, &o.SeasonID, &o.AthleteID, &o.AthleteName, &o.Title, &o.AmountCents, &o.DueDate, &o.Notes); err != nil {
+		if err := rows.Scan(&o.ID, &o.SeasonID, &o.AthleteID, &o.AthleteName, &o.AthletePhone, &o.Title, &o.AmountCents, &o.DueDate, &o.Notes); err != nil {
 			continue
 		}
 		o.Transactions = []Transaction{}

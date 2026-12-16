@@ -7,12 +7,20 @@ import {
   EyeOff,
   HeartPulse,
   Inbox,
+  MessageCircle,
   Plus,
   Trash2,
   TrendingUp,
   Wallet,
 } from 'lucide-react'
 import { apiFetch, formatDateIT, formatEuro, type DashboardData } from '../lib/api'
+import {
+  buildWaMeUrl,
+  DEFAULT_WHATSAPP_TEMPLATES,
+  fetchWhatsAppTemplates,
+  renderWhatsAppTemplate,
+  type WhatsAppTemplates,
+} from '../lib/whatsapp'
 
 interface QuickNote {
   id: string
@@ -57,12 +65,14 @@ export function DashboardPage({
   onNavigate: (tab: string) => void
 }) {
   const [data, setData] = useState<DashboardData | null>(null)
+  const [waTpl, setWaTpl] = useState<WhatsAppTemplates>(DEFAULT_WHATSAPP_TEMPLATES)
   const [hideMoney, setHideMoney] = useState(false)
   const [notes, setNotes] = useState<QuickNote[]>(() => loadNotes())
   const [noteInput, setNoteInput] = useState('')
 
   useEffect(() => {
     apiFetch<DashboardData>('/api/dashboard').then(setData).catch(() => {})
+    fetchWhatsAppTemplates().then(setWaTpl).catch(() => {})
   }, [])
 
   function persistNotes(next: QuickNote[]) {
@@ -365,32 +375,58 @@ export function DashboardPage({
                 </div>
               ) : (
                 <ul className="divide-y divide-slate-100">
-                  {data.medical_alerts.slice(0, 6).map((a) => (
-                    <li key={a.athlete_id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
-                      <button
-                        onClick={() => onNavigate('athletes')}
-                        className="flex items-center gap-2.5 min-w-0 text-left group"
-                      >
-                        <span className="w-7 h-7 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold flex items-center justify-center shrink-0">
-                          {getInitials(a.athlete_name)}
-                        </span>
-                        <span className="font-medium text-emerald-800 group-hover:underline truncate">
-                          {a.athlete_name}
-                        </span>
-                      </button>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${
-                          a.status === 'expired'
-                            ? 'bg-rose-100 text-rose-700'
-                            : a.status === 'expiring'
-                              ? 'bg-amber-100 text-amber-700'
-                              : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {a.status === 'missing' ? 'Mancante' : formatDateIT(a.expires_at)}
-                      </span>
-                    </li>
-                  ))}
+                  {data.medical_alerts.slice(0, 6).map((a) => {
+                    const waLink = a.phone
+                      ? buildWaMeUrl(
+                          a.phone,
+                          renderWhatsAppTemplate(waTpl.medical_body, {
+                            athlete_name: a.athlete_name,
+                            club_name: waTpl.club_name || 'la società',
+                            expires_at: a.status === 'missing' ? 'non presente' : formatDateIT(a.expires_at),
+                          }),
+                          waTpl.default_country_code
+                        )
+                      : null
+                    return (
+                      <li key={a.athlete_id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <button
+                          onClick={() => onNavigate('athletes')}
+                          className="flex items-center gap-2.5 min-w-0 text-left group"
+                        >
+                          <span className="w-7 h-7 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold flex items-center justify-center shrink-0">
+                            {getInitials(a.athlete_name)}
+                          </span>
+                          <span className="font-medium text-emerald-800 group-hover:underline truncate">
+                            {a.athlete_name}
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                              a.status === 'expired'
+                                ? 'bg-rose-100 text-rose-700'
+                                : a.status === 'expiring'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {a.status === 'missing' ? 'Mancante' : formatDateIT(a.expires_at)}
+                          </span>
+                          {waLink && (
+                            <a
+                              href={waLink}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Invia promemoria visita medica su WhatsApp"
+                              className="p-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                        </div>
+                      </li>
+                    )
+                  })}
                 </ul>
               )}
             </div>

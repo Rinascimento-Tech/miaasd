@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Plus, Copy, ExternalLink, Trash2, CheckCircle2, XCircle, Check, PenTool } from 'lucide-react'
+import { Plus, Copy, ExternalLink, Trash2, CheckCircle2, XCircle, Check, PenTool, MessageCircle } from 'lucide-react'
 import {
   apiFetch,
   formatDateIT,
@@ -10,6 +10,13 @@ import {
   type EnrollSubmission,
   type Group,
 } from '../lib/api'
+import {
+  buildWaMeShareUrl,
+  DEFAULT_WHATSAPP_TEMPLATES,
+  fetchWhatsAppTemplates,
+  renderWhatsAppTemplate,
+  type WhatsAppTemplates,
+} from '../lib/whatsapp'
 
 const presetLabels: Record<string, string> = {
   annual: 'Tesseramento annuale',
@@ -31,11 +38,13 @@ export function EnrollFormsPage() {
   const [askKitSize, setAskKitSize] = useState(true)
   const [customQuestionsText, setCustomQuestionsText] = useState('')
   const [copiedId, setCopiedId] = useState('')
+  const [waTpl, setWaTpl] = useState<WhatsAppTemplates>(DEFAULT_WHATSAPP_TEMPLATES)
 
   function load() {
     apiFetch<EnrollForm[]>('/api/enroll-forms').then(setForms).catch(() => {})
     apiFetch<EnrollSubmission[]>('/api/enroll-submissions').then(setSubmissions).catch(() => {})
     apiFetch<Group[]>('/api/groups').then(setGroups).catch(() => {})
+    fetchWhatsAppTemplates().then(setWaTpl).catch(() => {})
   }
   useEffect(load, [])
 
@@ -282,6 +291,21 @@ export function EnrollFormsPage() {
                   >
                     <Copy className="w-3.5 h-3.5" /> {copiedId === f.id ? 'Copiato!' : 'Copia link'}
                   </button>
+                  <a
+                    href={buildWaMeShareUrl(
+                      renderWhatsAppTemplate(waTpl.enrollment_body, {
+                        club_name: waTpl.club_name || 'la società',
+                        form_title: f.title,
+                        enroll_url: `${window.location.origin}/enroll/${f.slug}`,
+                      })
+                    )}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="Condividi link di iscrizione su WhatsApp"
+                    className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-3 py-1.5 rounded-lg text-xs font-medium"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                  </a>
                   <a
                     href={`/enroll/${f.slug}`}
                     target="_blank"

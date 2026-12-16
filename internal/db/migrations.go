@@ -599,6 +599,21 @@ var columnMigrations = []columnMigration{
 	{"transactions", "external_ref", "TEXT NOT NULL DEFAULT ''"},
 	{"transactions", "fee_cents", "INTEGER NOT NULL DEFAULT 0"},
 	{"transactions", "fee_mode", "TEXT NOT NULL DEFAULT ''"},
+
+	// MIAASD-30: WhatsApp alerts, customizable templates, and optional Meta Business Cloud API
+	{"notification_settings", "whatsapp_enabled", "INTEGER NOT NULL DEFAULT 0"},
+	{"notification_settings", "whatsapp_default_country_code", "TEXT NOT NULL DEFAULT '39'"},
+	{"notification_settings", "whatsapp_phone_number_id", "TEXT NOT NULL DEFAULT ''"},
+	{"notification_settings", "whatsapp_access_token", "TEXT NOT NULL DEFAULT ''"},
+	{"notification_settings", "whatsapp_api_version", "TEXT NOT NULL DEFAULT 'v21.0'"},
+	{"notification_settings", "whatsapp_template_lang", "TEXT NOT NULL DEFAULT 'it'"},
+	{"notification_settings", "whatsapp_medical_template_name", "TEXT NOT NULL DEFAULT ''"},
+	{"notification_settings", "whatsapp_fee_template_name", "TEXT NOT NULL DEFAULT ''"},
+	{"notification_settings", "whatsapp_medical_body", "TEXT NOT NULL DEFAULT ''"},
+	{"notification_settings", "whatsapp_fee_body", "TEXT NOT NULL DEFAULT ''"},
+	{"notification_settings", "whatsapp_convocation_body", "TEXT NOT NULL DEFAULT ''"},
+	{"notification_settings", "whatsapp_enrollment_body", "TEXT NOT NULL DEFAULT ''"},
+	{"notification_logs", "channel", "TEXT NOT NULL DEFAULT 'email'"},
 }
 
 func migrate(conn *sql.DB) error {

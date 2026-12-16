@@ -155,6 +155,7 @@ export interface Order {
   season_id: string
   athlete_id: string
   athlete_name: string
+  athlete_phone?: string
   title: string
   amount_cents: number
   paid_cents: number
@@ -196,6 +197,7 @@ export interface CalendarEvent {
 export interface AttendanceEntry {
   athlete_id: string
   athlete_name: string
+  athlete_phone?: string
   status: '' | 'present' | 'absent' | 'excused'
 }
 
@@ -265,6 +267,7 @@ export interface DashboardData {
   medical_alerts: {
     athlete_id: string
     athlete_name: string
+    phone?: string
     expires_at: string
     status: 'expiring' | 'expired' | 'missing'
   }[]

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
-import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play, Globe, CreditCard, Copy, Check } from 'lucide-react'
+import { Download, Plus, CheckCircle2, Upload, Trash2, X, Mail, Play, Globe, CreditCard, Copy, Check, MessageCircle, Send } from 'lucide-react'
 import { apiFetch, calculateStripeFee, formatEuro, uploadAttachment, type Club, type Season, type StripePaymentSettings } from '../lib/api'
 
 interface BridgeSettings {
@@ -30,6 +30,20 @@ interface NotifySettings {
   medical_body: string
   fee_subject: string
   fee_body: string
+  whatsapp_enabled: boolean
+  whatsapp_default_country_code: string
+  whatsapp_phone_number_id: string
+  whatsapp_access_token: string
+  has_whatsapp_access_token: boolean
+  whatsapp_access_token_hint: string
+  whatsapp_api_version: string
+  whatsapp_template_lang: string
+  whatsapp_medical_template_name: string
+  whatsapp_fee_template_name: string
+  whatsapp_medical_body: string
+  whatsapp_fee_body: string
+  whatsapp_convocation_body: string
+  whatsapp_enrollment_body: string
 }
 
 type ClubTab = 'fiscal' | 'brand' | 'seasons' | 'notifications' | 'payments' | 'bridge'
@@ -47,6 +61,10 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
   const [uploading, setUploading] = useState<'logo' | 'signature' | null>(null)
   const [notif, setNotif] = useState<NotifySettings | null>(null)
   const [notifMsg, setNotifMsg] = useState('')
+  const [waTestPhone, setWaTestPhone] = useState('')
+  const [waTestMsg, setWaTestMsg] = useState('')
+  const [waTestErr, setWaTestErr] = useState('')
+  const [waTesting, setWaTesting] = useState(false)
   const [bridge, setBridge] = useState<BridgeSettings | null>(null)
   const [stripeCfg, setStripeCfg] = useState<StripePaymentSettings | null>(null)
   const [stripeSecretInput, setStripeSecretInput] = useState('')
@@ -149,9 +167,34 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
   async function saveNotif(e: FormEvent) {
     e.preventDefault()
     if (!notif) return
-    await apiFetch('/api/notifications/settings', { method: 'PUT', body: JSON.stringify(notif) })
-    setNotifMsg('Impostazioni email salvate')
+    const updated = await apiFetch<NotifySettings>('/api/notifications/settings', {
+      method: 'PUT',
+      body: JSON.stringify(notif),
+    })
+    setNotif(updated)
+    setNotifMsg('Impostazioni notifiche (Email & WhatsApp) salvate')
     setTimeout(() => setNotifMsg(''), 3000)
+  }
+
+  async function testWhatsApp() {
+    if (!waTestPhone.trim()) {
+      setWaTestErr('Inserisci un numero di telefono per il test (es. +39 333 1234567)')
+      return
+    }
+    setWaTesting(true)
+    setWaTestMsg('')
+    setWaTestErr('')
+    try {
+      const res = await apiFetch<{ status: string; to: string }>('/api/notifications/whatsapp/test', {
+        method: 'POST',
+        body: JSON.stringify({ to: waTestPhone.trim() }),
+      })
+      setWaTestMsg(`Messaggio WhatsApp inviato a ${res.to}`)
+    } catch (err) {
+      setWaTestErr(err instanceof Error ? err.message : 'Errore invio WhatsApp')
+    } finally {
+      setWaTesting(false)
+    }
   }
 
   async function saveBridge(e: FormEvent) {
@@ -176,14 +219,20 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
   }
 
   async function runNotifCheck(dryRun: boolean) {
-    const res = await apiFetch<{ medical_checked: number; fee_checked: number; sent: number; failed: number; dry_run: number }>(
-      '/api/notifications/run-now',
-      { method: 'POST', body: JSON.stringify({ dry_run: dryRun }) }
-    )
+    const res = await apiFetch<{
+      medical_checked: number
+      fee_checked: number
+      sent: number
+      failed: number
+      dry_run: number
+      whatsapp_sent?: number
+      whatsapp_failed?: number
+      whatsapp_dry_run?: number
+    }>('/api/notifications/run-now', { method: 'POST', body: JSON.stringify({ dry_run: dryRun }) })
     setNotifMsg(
       dryRun
-        ? `Simulazione: ${res.dry_run} promemoria da inviare (visite controllate: ${res.medical_checked}, quote: ${res.fee_checked})`
-        : `Inviati: ${res.sent}, falliti: ${res.failed}`
+        ? `Simulazione: ${res.dry_run} promemoria da inviare (di cui WhatsApp: ${res.whatsapp_dry_run || 0}; visite: ${res.medical_checked}, quote: ${res.fee_checked})`
+        : `Inviati: ${res.sent} (WhatsApp: ${res.whatsapp_sent || 0}), falliti: ${res.failed}`
     )
   }
 
@@ -251,7 +300,7 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
     { id: 'fiscal', label: 'Generale & Dati fiscali' },
     { id: 'brand', label: 'Logo & Firma presidente' },
     { id: 'seasons', label: 'Stagioni sportive' },
-    { id: 'notifications', label: 'Email & Promemoria' },
+    { id: 'notifications', label: 'Email, WhatsApp & Promemoria' },
     { id: 'payments', label: 'Pagamenti Stripe' },
     { id: 'bridge', label: 'Bridge HTTPS & Backup' },
   ]
@@ -846,9 +895,200 @@ export function ClubSettingsPage({ onSeasonChanged }: { onSeasonChanged: () => v
 
           {notifMsg && <div className="text-xs text-emerald-700 bg-emerald-50 px-3 py-2 rounded-lg">{notifMsg}</div>}
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* WhatsApp Customizable Templates (1-tap wa.me + Cloud API) */}
+          <div className="border-t border-slate-200 pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                  <MessageCircle className="w-4 h-4 text-emerald-600" /> WhatsApp — Template Messaggi (1-tap wa.me)
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Personalizza i testi precompilati usati nei pulsanti WhatsApp rapidi (a costo zero) su visite, quote,
+                  convocazioni e iscrizioni
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-600">Prefisso predefinito</label>
+                <input
+                  value={notif.whatsapp_default_country_code}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_default_country_code: e.target.value })}
+                  placeholder="39"
+                  className="w-20 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Scadenza certificato medico
+                  <span className="block font-normal text-[11px] text-slate-400">
+                    Variabili: {'{{athlete_name}}'}, {'{{club_name}}'}, {'{{expires_at}}'}
+                  </span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={notif.whatsapp_medical_body}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_medical_body: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Promemoria quota scaduta / aperta
+                  <span className="block font-normal text-[11px] text-slate-400">
+                    Variabili: {'{{athlete_name}}'}, {'{{club_name}}'}, {'{{order_title}}'}, {'{{amount}}'}, {'{{due_date}}'}
+                  </span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={notif.whatsapp_fee_body}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_fee_body: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Convocazione evento / partita
+                  <span className="block font-normal text-[11px] text-slate-400">
+                    Variabili: {'{{athlete_name}}'}, {'{{club_name}}'}, {'{{event_title}}'}, {'{{event_date}}'}, {'{{event_location}}'}
+                  </span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={notif.whatsapp_convocation_body}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_convocation_body: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Condivisione link iscrizione online
+                  <span className="block font-normal text-[11px] text-slate-400">
+                    Variabili: {'{{club_name}}'}, {'{{form_title}}'}, {'{{enroll_url}}'}
+                  </span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={notif.whatsapp_enrollment_body}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_enrollment_body: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Optional Club-Owned Meta WhatsApp Business Cloud API */}
+          <div className="border-t border-slate-200 pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                  <MessageCircle className="w-4 h-4 text-emerald-600" /> Meta WhatsApp Business Cloud API (Opzionale)
+                </h4>
+                <p className="text-xs text-slate-500">
+                  Collega il tuo account Meta Business per inviare automaticamente i promemoria programmati via API
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={notif.whatsapp_enabled}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_enabled: e.target.checked })}
+                />
+                Attiva invii automatici WhatsApp
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Phone Number ID</label>
+                <input
+                  placeholder="es. 109876543210987"
+                  value={notif.whatsapp_phone_number_id}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_phone_number_id: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">
+                  Access Token Meta {notif.has_whatsapp_access_token && <span className="text-emerald-700">({notif.whatsapp_access_token_hint})</span>}
+                </label>
+                <input
+                  type="password"
+                  placeholder={notif.has_whatsapp_access_token ? 'Lascia vuoto per mantenere il token' : 'EAAG...'}
+                  value={notif.whatsapp_access_token}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_access_token: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Versione Graph API</label>
+                <input
+                  placeholder="v21.0"
+                  value={notif.whatsapp_api_version}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_api_version: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Lingua template Meta</label>
+                <input
+                  placeholder="it"
+                  value={notif.whatsapp_template_lang}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_template_lang: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">
+                  Nome template Meta per visite mediche (opzionale)
+                </label>
+                <input
+                  placeholder="es. promemoria_visita_medica (vuoto = testo libero)"
+                  value={notif.whatsapp_medical_template_name}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_medical_template_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">
+                  Nome template Meta per quote scadute (opzionale)
+                </label>
+                <input
+                  placeholder="es. promemoria_quota_scaduta (vuoto = testo libero)"
+                  value={notif.whatsapp_fee_template_name}
+                  onChange={(e) => setNotif({ ...notif, whatsapp_fee_template_name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <input
+                placeholder="Numero di test (es. +39 333 1234567)"
+                value={waTestPhone}
+                onChange={(e) => setWaTestPhone(e.target.value)}
+                className="flex-1 min-w-[200px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                disabled={waTesting}
+                onClick={testWhatsApp}
+                className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-xs font-medium"
+              >
+                <Send className="w-3.5 h-3.5" /> {waTesting ? 'Invio...' : 'Testa WhatsApp API'}
+              </button>
+            </div>
+            {waTestMsg && <div className="text-xs text-emerald-700 bg-emerald-50 px-3 py-2 rounded-lg">{waTestMsg}</div>}
+            {waTestErr && <div className="text-xs text-rose-700 bg-rose-50 px-3 py-2 rounded-lg">{waTestErr}</div>}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-2">
             <button className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium">
-              Salva impostazioni email
+              Salva impostazioni notifiche
             </button>
             <button
               type="button"

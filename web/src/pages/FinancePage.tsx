@@ -11,8 +11,16 @@ import {
   Wallet as WalletIcon,
   FileSpreadsheet,
   Link2,
+  MessageCircle,
 } from 'lucide-react'
 import { apiFetch, formatDateIT, formatEuro, type Athlete, type Group, type Order, type Receipt } from '../lib/api'
+import {
+  buildWaMeUrl,
+  DEFAULT_WHATSAPP_TEMPLATES,
+  fetchWhatsAppTemplates,
+  renderWhatsAppTemplate,
+  type WhatsAppTemplates,
+} from '../lib/whatsapp'
 
 const statusBadge = {
   paid: 'bg-emerald-100 text-emerald-700',
@@ -155,6 +163,11 @@ export function FinancePage() {
   const [showNew, setShowNew] = useState(false)
   const [payOrder, setPayOrder] = useState<Order | null>(null)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
+  const [waTpl, setWaTpl] = useState<WhatsAppTemplates>(DEFAULT_WHATSAPP_TEMPLATES)
+
+  useEffect(() => {
+    fetchWhatsAppTemplates().then(setWaTpl).catch(() => {})
+  }, [])
 
   // New order form
   const [athleteId, setAthleteId] = useState('')
@@ -405,59 +418,87 @@ export function FinancePage() {
                   </td>
                 </tr>
               ) : (
-                orders.map((o) => (
-                  <tr key={o.id}>
-                    <td className="px-4 py-3 font-medium text-slate-900">{o.athlete_name}</td>
-                    <td className="px-4 py-3">
-                      <div>{o.title}</div>
-                      {o.due_date && <div className="text-xs text-slate-500">Scad. {formatDateIT(o.due_date)}</div>}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="font-medium">{formatEuro(o.amount_cents)}</div>
-                      <div className="text-xs text-emerald-700">Incassato: {formatEuro(o.paid_cents)}</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${statusBadge[o.status]}`}>
-                        {statusLabel[o.status]}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                      {o.status !== 'paid' && (
-                        <>
+                orders.map((o) => {
+                  const remCents = Math.max(0, o.amount_cents - o.paid_cents)
+                  const waUrl =
+                    o.status !== 'paid' && o.athlete_phone
+                      ? buildWaMeUrl(
+                          o.athlete_phone,
+                          renderWhatsAppTemplate(waTpl.fee_body, {
+                            athlete_name: o.athlete_name,
+                            club_name: waTpl.club_name || 'la società',
+                            order_title: o.title,
+                            amount: formatEuro(remCents),
+                            due_date: o.due_date ? formatDateIT(o.due_date) : 'da definire',
+                          }),
+                          waTpl.default_country_code
+                        )
+                      : null
+                  return (
+                    <tr key={o.id}>
+                      <td className="px-4 py-3 font-medium text-slate-900">{o.athlete_name}</td>
+                      <td className="px-4 py-3">
+                        <div>{o.title}</div>
+                        {o.due_date && <div className="text-xs text-slate-500">Scad. {formatDateIT(o.due_date)}</div>}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium">{formatEuro(o.amount_cents)}</div>
+                        <div className="text-xs text-emerald-700">Incassato: {formatEuro(o.paid_cents)}</div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${statusBadge[o.status]}`}>
+                          {statusLabel[o.status]}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                        {o.status !== 'paid' && (
+                          <>
+                            {waUrl && (
+                              <a
+                                href={waUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Invia promemoria quota su WhatsApp"
+                                className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg text-xs font-medium"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                              </a>
+                            )}
+                            <button
+                              onClick={() => copyPaymentLink(o.id)}
+                              title="Genera e copia link di pagamento Stripe"
+                              className="inline-flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-lg text-xs font-medium"
+                            >
+                              <Link2 className="w-3.5 h-3.5" /> {copiedPayOrderId === o.id ? 'Link copiato!' : 'Link paga'}
+                            </button>
+                            <button
+                              onClick={() => {
+                                setPayOrder(o)
+                                setPayEuro(String((o.amount_cents - o.paid_cents) / 100))
+                              }}
+                              className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg text-xs font-medium"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Incassa
+                            </button>
+                          </>
+                        )}
+                        {o.transactions.map((tx) => (
                           <button
-                            onClick={() => copyPaymentLink(o.id)}
-                            title="Genera e copia link di pagamento Stripe"
-                            className="inline-flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-lg text-xs font-medium"
+                            key={tx.id}
+                            onClick={() => openReceipt(tx.id)}
+                            title={tx.external_ref ? `Stripe: ${tx.external_ref}` : undefined}
+                            className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1 rounded-lg text-xs"
                           >
-                            <Link2 className="w-3.5 h-3.5" /> {copiedPayOrderId === o.id ? 'Link copiato!' : 'Link paga'}
+                            <ReceiptIcon className="w-3.5 h-3.5" /> {tx.receipt_number}
+                            {tx.external_provider === 'stripe' && (
+                              <span className="text-[10px] font-semibold text-indigo-700">Stripe</span>
+                            )}
                           </button>
-                          <button
-                            onClick={() => {
-                              setPayOrder(o)
-                              setPayEuro(String((o.amount_cents - o.paid_cents) / 100))
-                            }}
-                            className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg text-xs font-medium"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Incassa
-                          </button>
-                        </>
-                      )}
-                      {o.transactions.map((tx) => (
-                        <button
-                          key={tx.id}
-                          onClick={() => openReceipt(tx.id)}
-                          title={tx.external_ref ? `Stripe: ${tx.external_ref}` : undefined}
-                          className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1 rounded-lg text-xs"
-                        >
-                          <ReceiptIcon className="w-3.5 h-3.5" /> {tx.receipt_number}
-                          {tx.external_provider === 'stripe' && (
-                            <span className="text-[10px] font-semibold text-indigo-700">Stripe</span>
-                          )}
-                        </button>
-                      ))}
-                    </td>
-                  </tr>
-                ))
+                        ))}
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>

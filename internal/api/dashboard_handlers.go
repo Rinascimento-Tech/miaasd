@@ -8,6 +8,7 @@ import (
 type MedicalAlert struct {
 	AthleteID   string `json:"athlete_id"`
 	AthleteName string `json:"athlete_name"`
+	Phone       string `json:"phone"`
 	ExpiresAt   string `json:"expires_at"`
 	Status      string `json:"status"` // expired | expiring | missing
 }
@@ -45,6 +46,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := s.DB.Query(`
 		SELECT a.id, a.first_name || ' ' || a.last_name,
+		       CASE WHEN a.guardian_phone != '' THEN a.guardian_phone ELSE a.phone END,
 		       COALESCE((SELECT MAX(m.expires_at) FROM medical_certificates m WHERE m.athlete_id = a.id), '')
 		FROM athletes a
 		WHERE a.org_id = ? AND a.status = 'active'
@@ -52,14 +54,15 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	`, p.OrgID)
 	if err == nil {
 		for rows.Next() {
-			var id, name, exp string
-			if err := rows.Scan(&id, &name, &exp); err == nil {
+			var id, name, phone, exp string
+			if err := rows.Scan(&id, &name, &phone, &exp); err == nil {
 				st := computeMedicalStatus(exp, now)
 				medCounts[st]++
 				if st != "valid" && len(alerts) < 10 {
 					alerts = append(alerts, MedicalAlert{
 						AthleteID:   id,
 						AthleteName: name,
+						Phone:       phone,
 						ExpiresAt:   exp,
 						Status:      st,
 					})

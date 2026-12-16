@@ -1,6 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Plus, ClipboardCheck, Trash2, X, MapPin, BarChart3, QrCode, Download, Calendar as CalIcon } from 'lucide-react'
+import { Plus, ClipboardCheck, Trash2, X, MapPin, BarChart3, QrCode, Download, Calendar as CalIcon, MessageCircle } from 'lucide-react'
 import { apiFetch, type AttendanceEntry, type CalendarEvent, type Group } from '../lib/api'
+import {
+  buildWaMeShareUrl,
+  buildWaMeUrl,
+  DEFAULT_WHATSAPP_TEMPLATES,
+  fetchWhatsAppTemplates,
+  renderWhatsAppTemplate,
+  type WhatsAppTemplates,
+} from '../lib/whatsapp'
 
 interface VenueItem {
   id: string
@@ -63,6 +71,11 @@ export function CalendarPage() {
   // Attendance modal
   const [attEvent, setAttEvent] = useState<CalendarEvent | null>(null)
   const [entries, setEntries] = useState<AttendanceEntry[]>([])
+  const [waTpl, setWaTpl] = useState<WhatsAppTemplates>(DEFAULT_WHATSAPP_TEMPLATES)
+
+  useEffect(() => {
+    fetchWhatsAppTemplates().then(setWaTpl).catch(() => {})
+  }, [])
 
   // Venue form
   const [vName, setVName] = useState('')
@@ -547,45 +560,90 @@ export function CalendarPage() {
       {attEvent && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 max-h-[85vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-lg">Presenze · {attEvent.title}</h3>
-              <button onClick={() => setAttEvent(null)}>
-                <X className="w-5 h-5 text-slate-400" />
-              </button>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-lg truncate">Presenze · {attEvent.title}</h3>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={buildWaMeShareUrl(
+                    renderWhatsAppTemplate(waTpl.convocation_body, {
+                      athlete_name: 'squadra',
+                      club_name: waTpl.club_name || 'la società',
+                      event_title: attEvent.title,
+                      event_date: attEvent.starts_at.replace('T', ' ').slice(0, 16),
+                      event_location: attEvent.location || 'sede da definire',
+                    })
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Condividi convocazione su WhatsApp"
+                  className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg text-xs font-medium"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" /> Convoca
+                </a>
+                <button onClick={() => setAttEvent(null)}>
+                  <X className="w-5 h-5 text-slate-400" />
+                </button>
+              </div>
             </div>
             {entries.length === 0 ? (
               <p className="text-sm text-slate-500">Nessun atleta in questo gruppo.</p>
             ) : (
               <div className="divide-y divide-slate-100">
-                {entries.map((entry, idx) => (
-                  <div key={entry.athlete_id} className="py-2.5 flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-slate-800">{entry.athlete_name}</span>
-                    <div className="flex gap-1">
-                      {(['present', 'absent', 'excused'] as const).map((st) => (
-                        <button
-                          key={st}
-                          type="button"
-                          onClick={() => {
-                            const next = [...entries]
-                            next[idx] = { ...entry, status: entry.status === st ? '' : st }
-                            setEntries(next)
-                          }}
-                          className={`px-2 py-1 rounded text-xs font-medium border ${
-                            entry.status === st
-                              ? st === 'present'
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : st === 'absent'
-                                  ? 'bg-red-600 text-white border-red-600'
-                                  : 'bg-amber-500 text-white border-amber-500'
-                              : 'border-slate-200 text-slate-600'
-                          }`}
-                        >
-                          {st === 'present' ? 'P' : st === 'absent' ? 'A' : 'G'}
-                        </button>
-                      ))}
+                {entries.map((entry, idx) => {
+                  const waConv = entry.athlete_phone
+                    ? buildWaMeUrl(
+                        entry.athlete_phone,
+                        renderWhatsAppTemplate(waTpl.convocation_body, {
+                          athlete_name: entry.athlete_name,
+                          club_name: waTpl.club_name || 'la società',
+                          event_title: attEvent.title,
+                          event_date: attEvent.starts_at.replace('T', ' ').slice(0, 16),
+                          event_location: attEvent.location || 'sede da definire',
+                        }),
+                        waTpl.default_country_code
+                      )
+                    : null
+                  return (
+                    <div key={entry.athlete_id} className="py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-slate-800 truncate">{entry.athlete_name}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {waConv && (
+                          <a
+                            href={waConv}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Invia convocazione su WhatsApp"
+                            className="p-1.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 mr-1"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        {(['present', 'absent', 'excused'] as const).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => {
+                              const next = [...entries]
+                              next[idx] = { ...entry, status: entry.status === st ? '' : st }
+                              setEntries(next)
+                            }}
+                            className={`px-2 py-1 rounded text-xs font-medium border ${
+                              entry.status === st
+                                ? st === 'present'
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : st === 'absent'
+                                    ? 'bg-red-600 text-white border-red-600'
+                                    : 'bg-amber-500 text-white border-amber-500'
+                                : 'border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {st === 'present' ? 'P' : st === 'absent' ? 'A' : 'G'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
             <div className="flex justify-end gap-2 pt-2">

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Plus, Search, HeartPulse, Trash2, X, Paperclip, FileText, ExternalLink, Upload, Download, FileSpreadsheet } from 'lucide-react'
+import { Plus, Search, HeartPulse, Trash2, X, Paperclip, FileText, ExternalLink, Upload, Download, FileSpreadsheet, MessageCircle } from 'lucide-react'
 import {
   apiFetch,
   formatDateIT,
@@ -8,6 +8,13 @@ import {
   type Attachment,
   type Group,
 } from '../lib/api'
+import {
+  buildWaMeUrl,
+  DEFAULT_WHATSAPP_TEMPLATES,
+  fetchWhatsAppTemplates,
+  renderWhatsAppTemplate,
+  type WhatsAppTemplates,
+} from '../lib/whatsapp'
 import { ImportWizardModal } from '../components/ImportWizardModal'
 import { AthleteProfileDrawer } from '../components/AthleteProfileDrawer'
 
@@ -48,6 +55,11 @@ export function AthletesPage({
   const [groupFilter, setGroupFilter] = useState(initialGroupFilter || '')
   const [medFilter, setMedFilter] = useState('')
   const [selectedAthleteId, setSelectedAthleteId] = useState<string | null>(null)
+  const [waTpl, setWaTpl] = useState<WhatsAppTemplates>(DEFAULT_WHATSAPP_TEMPLATES)
+
+  useEffect(() => {
+    fetchWhatsAppTemplates().then(setWaTpl).catch(() => {})
+  }, [])
 
   useEffect(() => {
     if (initialGroupFilter !== undefined) {
@@ -360,6 +372,33 @@ export function AthletesPage({
                             <Paperclip className="w-3.5 h-3.5" />
                           </a>
                         )}
+                        {a.medical_status !== 'valid' &&
+                          (() => {
+                            const ph = a.guardian_phone || a.phone
+                            const waMed = ph
+                              ? buildWaMeUrl(
+                                  ph,
+                                  renderWhatsAppTemplate(waTpl.medical_body, {
+                                    athlete_name: `${a.first_name} ${a.last_name}`.trim(),
+                                    club_name: waTpl.club_name || 'la società',
+                                    expires_at: a.medical_expires_at ? formatDateIT(a.medical_expires_at) : 'non presente',
+                                  }),
+                                  waTpl.default_country_code
+                                )
+                              : null
+                            if (!waMed) return null
+                            return (
+                              <a
+                                href={waMed}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Invia promemoria visita medica su WhatsApp"
+                                className="p-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                              </a>
+                            )
+                          })()}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">

@@ -6,6 +6,7 @@ import {
   HeartPulse,
   LayoutGrid,
   Mail,
+  MessageCircle,
   Paperclip,
   Phone,
   Save,
@@ -25,6 +26,13 @@ import {
   type Group,
   type Order,
 } from '../lib/api'
+import {
+  buildWaMeUrl,
+  DEFAULT_WHATSAPP_TEMPLATES,
+  fetchWhatsAppTemplates,
+  renderWhatsAppTemplate,
+  type WhatsAppTemplates,
+} from '../lib/whatsapp'
 
 type DrawerTab = 'overview' | 'profile' | 'medical' | 'payments' | 'documents'
 
@@ -75,6 +83,7 @@ export function AthleteProfileDrawer({
   const [tab, setTab] = useState<DrawerTab>('overview')
   const [orders, setOrders] = useState<Order[]>([])
   const [docs, setDocs] = useState<Attachment[]>([])
+  const [waTpl, setWaTpl] = useState<WhatsAppTemplates>(DEFAULT_WHATSAPP_TEMPLATES)
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
@@ -136,6 +145,7 @@ export function AthleteProfileDrawer({
     apiFetch<Attachment[]>(`/api/attachments?entity_type=athlete_document&entity_id=${athlete.id}`)
       .then(setDocs)
       .catch(() => setDocs([]))
+    fetchWhatsAppTemplates().then(setWaTpl).catch(() => {})
   }, [athlete.id])
 
   useEffect(() => {
@@ -224,8 +234,38 @@ export function AthleteProfileDrawer({
   const groupNames = Object.fromEntries(groups.map((g) => [g.id, g.name]))
   const totalDue = orders.reduce((s, o) => s + o.amount_cents, 0)
   const totalPaid = orders.reduce((s, o) => s + o.paid_cents, 0)
-  const hasOverdue = orders.some((o) => o.status !== 'paid')
+  const unpaidOrders = orders.filter((o) => o.status !== 'paid')
+  const hasOverdue = unpaidOrders.length > 0
   const ageStr = calcAge(athlete.birth_date)
+  const contactPhone = athlete.guardian_phone || athlete.phone
+  const fullName = `${athlete.first_name} ${athlete.last_name}`.trim()
+  const waChatUrl = contactPhone ? buildWaMeUrl(contactPhone, '', waTpl.default_country_code) : null
+  const waMedicalUrl = contactPhone
+    ? buildWaMeUrl(
+        contactPhone,
+        renderWhatsAppTemplate(waTpl.medical_body, {
+          athlete_name: fullName,
+          club_name: waTpl.club_name || 'la società',
+          expires_at: athlete.medical_expires_at ? formatDateIT(athlete.medical_expires_at) : 'non presente',
+        }),
+        waTpl.default_country_code
+      )
+    : null
+  const firstUnpaid = unpaidOrders[0]
+  const waFirstFeeUrl =
+    contactPhone && firstUnpaid
+      ? buildWaMeUrl(
+          contactPhone,
+          renderWhatsAppTemplate(waTpl.fee_body, {
+            athlete_name: fullName,
+            club_name: waTpl.club_name || 'la società',
+            order_title: firstUnpaid.title,
+            amount: formatEuro(Math.max(0, firstUnpaid.amount_cents - firstUnpaid.paid_cents)),
+            due_date: firstUnpaid.due_date ? formatDateIT(firstUnpaid.due_date) : 'da definire',
+          }),
+          waTpl.default_country_code
+        )
+      : null
 
   const nav: { id: DrawerTab; label: string; icon: typeof LayoutGrid }[] = [
     { id: 'overview', label: 'Panoramica', icon: LayoutGrid },
@@ -272,13 +312,26 @@ export function AthleteProfileDrawer({
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition shrink-0"
-            title="Chiudi (Esc)"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {waChatUrl && (
+              <a
+                href={waChatUrl}
+                target="_blank"
+                rel="noreferrer"
+                title="Apri chat WhatsApp"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-medium transition"
+              >
+                <MessageCircle className="w-4 h-4" /> WhatsApp
+              </a>
+            )}
+            <button
+              onClick={onClose}
+              className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+              title="Chiudi (Esc)"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Body: Left Mini-Sidebar + Content */}
@@ -405,6 +458,32 @@ export function AthleteProfileDrawer({
                     </div>
                   </button>
                 </div>
+
+                {/* Quick WhatsApp Reminders */}
+                {(waMedicalUrl || waFirstFeeUrl) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {waMedicalUrl && athlete.medical_status !== 'valid' && (
+                      <a
+                        href={waMedicalUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-medium transition"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" /> Sollecita visita medica su WhatsApp
+                      </a>
+                    )}
+                    {waFirstFeeUrl && (
+                      <a
+                        href={waFirstFeeUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-medium transition"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" /> Sollecita quota su WhatsApp
+                      </a>
+                    )}
+                  </div>
+                )}
 
                 {/* Note & Tutore */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -640,12 +719,24 @@ export function AthleteProfileDrawer({
                   )}
                 </div>
 
-                <button
-                  disabled={saving}
-                  className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50"
-                >
-                  <Save className="w-4 h-4" /> {saving ? 'Salvataggio...' : 'Aggiorna certificato'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    disabled={saving}
+                    className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" /> {saving ? 'Salvataggio...' : 'Aggiorna certificato'}
+                  </button>
+                  {waMedicalUrl && (
+                    <a
+                      href={waMedicalUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-3.5 py-2 rounded-lg text-xs font-medium transition"
+                    >
+                      <MessageCircle className="w-4 h-4" /> Invia promemoria su WhatsApp
+                    </a>
+                  )}
+                </div>
               </form>
             )}
 
@@ -669,31 +760,63 @@ export function AthleteProfileDrawer({
                           <th className="px-4 py-2.5 font-medium">Scadenza</th>
                           <th className="px-4 py-2.5 font-medium">Importo</th>
                           <th className="px-4 py-2.5 font-medium">Stato</th>
+                          <th className="px-4 py-2.5 font-medium text-right">Promemoria</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {orders.map((o) => (
-                          <tr key={o.id}>
-                            <td className="px-4 py-3 font-medium text-slate-800">{o.title}</td>
-                            <td className="px-4 py-3 text-slate-500">{o.due_date ? formatDateIT(o.due_date) : '—'}</td>
-                            <td className="px-4 py-3 text-slate-700">
-                              <strong>{formatEuro(o.paid_cents)}</strong> / {formatEuro(o.amount_cents)}
-                            </td>
-                            <td className="px-4 py-3">
-                              <span
-                                className={`px-2 py-0.5 rounded-full font-semibold ${
-                                  o.status === 'paid'
-                                    ? 'bg-emerald-100 text-emerald-700'
-                                    : o.status === 'partial'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-rose-100 text-rose-700'
-                                }`}
-                              >
-                                {o.status === 'paid' ? 'Saldata' : o.status === 'partial' ? 'Parziale' : 'Da pagare'}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
+                        {orders.map((o) => {
+                          const rem = Math.max(0, o.amount_cents - o.paid_cents)
+                          const orderWa =
+                            o.status !== 'paid' && contactPhone
+                              ? buildWaMeUrl(
+                                  contactPhone,
+                                  renderWhatsAppTemplate(waTpl.fee_body, {
+                                    athlete_name: fullName,
+                                    club_name: waTpl.club_name || 'la società',
+                                    order_title: o.title,
+                                    amount: formatEuro(rem),
+                                    due_date: o.due_date ? formatDateIT(o.due_date) : 'da definire',
+                                  }),
+                                  waTpl.default_country_code
+                                )
+                              : null
+                          return (
+                            <tr key={o.id}>
+                              <td className="px-4 py-3 font-medium text-slate-800">{o.title}</td>
+                              <td className="px-4 py-3 text-slate-500">{o.due_date ? formatDateIT(o.due_date) : '—'}</td>
+                              <td className="px-4 py-3 text-slate-700">
+                                <strong>{formatEuro(o.paid_cents)}</strong> / {formatEuro(o.amount_cents)}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-semibold ${
+                                    o.status === 'paid'
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : o.status === 'partial'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-rose-100 text-rose-700'
+                                  }`}
+                                >
+                                  {o.status === 'paid' ? 'Saldata' : o.status === 'partial' ? 'Parziale' : 'Da pagare'}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                {orderWa ? (
+                                  <a
+                                    href={orderWa}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-lg text-xs font-medium"
+                                  >
+                                    <MessageCircle className="w-3.5 h-3.5" /> WhatsApp
+                                  </a>
+                                ) : (
+                                  <span className="text-slate-300">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>

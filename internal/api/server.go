@@ -27,6 +27,7 @@ type Server struct {
 	Bridge          *bridge.Client
 	AllowLocalRelay bool
 	StripeAPIBase   string
+	WhatsAppAPIBase string
 	storeMu         sync.Mutex
 }
 
@@ -175,6 +176,8 @@ func (s *Server) Routes(spaHandler http.Handler) http.Handler {
 	mux.Handle("GET /api/notifications/logs", s.requireRole(s.handleListNotificationLogs, "admin", "secretary"))
 	mux.Handle("POST /api/notifications/test", s.requireRole(s.handleTestNotification, "admin"))
 	mux.Handle("POST /api/notifications/run-now", s.requireRole(s.handleRunNotificationsNow, "admin"))
+	mux.Handle("GET /api/notifications/whatsapp/templates", s.requireAuth(s.handleGetWhatsAppTemplates))
+	mux.Handle("POST /api/notifications/whatsapp/test", s.requireRole(s.handleTestWhatsAppNotification, "admin"))
 	mux.Handle("GET /api/bridge/settings", s.requireRole(s.handleGetBridgeSettings, "admin"))
 	mux.Handle("PUT /api/bridge/settings", s.requireRole(s.handleUpdateBridgeSettings, "admin"))
 	mux.Handle("POST /api/bridge/start-trial", s.requireRole(s.handleStartBridgeTrial, "admin"))

@@ -189,9 +189,10 @@ func (s *Server) handleDeleteEvent(w http.ResponseWriter, r *http.Request) {
 }
 
 type AttendanceEntry struct {
-	AthleteID   string `json:"athlete_id"`
-	AthleteName string `json:"athlete_name"`
-	Status      string `json:"status"` // present | absent | excused | ""
+	AthleteID    string `json:"athlete_id"`
+	AthleteName  string `json:"athlete_name"`
+	AthletePhone string `json:"athlete_phone"`
+	Status       string `json:"status"` // present | absent | excused | ""
 }
 
 func (s *Server) handleGetAttendance(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +213,9 @@ func (s *Server) handleGetAttendance(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if groupID.Valid && groupID.String != "" {
 		rows, err = s.DB.Query(`
-			SELECT a.id, a.first_name || ' ' || a.last_name, COALESCE(att.status, '')
+			SELECT a.id, a.first_name || ' ' || a.last_name,
+			       CASE WHEN a.guardian_phone != '' THEN a.guardian_phone ELSE a.phone END,
+			       COALESCE(att.status, '')
 			FROM group_members gm
 			JOIN athletes a ON a.id = gm.athlete_id
 			LEFT JOIN attendances att ON att.event_id = ? AND att.athlete_id = a.id
@@ -221,7 +224,9 @@ func (s *Server) handleGetAttendance(w http.ResponseWriter, r *http.Request) {
 		`, eventID, groupID.String)
 	} else {
 		rows, err = s.DB.Query(`
-			SELECT a.id, a.first_name || ' ' || a.last_name, COALESCE(att.status, '')
+			SELECT a.id, a.first_name || ' ' || a.last_name,
+			       CASE WHEN a.guardian_phone != '' THEN a.guardian_phone ELSE a.phone END,
+			       COALESCE(att.status, '')
 			FROM athletes a
 			LEFT JOIN attendances att ON att.event_id = ? AND att.athlete_id = a.id
 			WHERE a.org_id = ? AND a.status = 'active'
@@ -237,7 +242,7 @@ func (s *Server) handleGetAttendance(w http.ResponseWriter, r *http.Request) {
 	out := []AttendanceEntry{}
 	for rows.Next() {
 		var e AttendanceEntry
-		if err := rows.Scan(&e.AthleteID, &e.AthleteName, &e.Status); err == nil {
+		if err := rows.Scan(&e.AthleteID, &e.AthleteName, &e.AthletePhone, &e.Status); err == nil {
 			out = append(out, e)
 		}
 	}
